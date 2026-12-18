@@ -1,0 +1,174 @@
+import nodemailer from 'nodemailer'
+import { ImapFlow } from 'imapflow'
+import { simpleParser } from 'mailparser'
+import { oneLine } from './util.js'
+
+/**
+ * Actual network adapters are isolated here. No secret is logged, returned, or
+ * attached to thrown mail errors. Transport implementations are replaceable so
+ * the approval/scheduling state machine can be tested without a network.
+ */
+
+function smtpOptions(account) {
+  const smtp = account.smtp
+  return {
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    requireTLS: smtp.requireTls ?? !smtp.secure,
+    auth: { user: account.login ?? account.email, pass: account._password },
+    connectionTimeout: account.timeoutMs ?? 20000,
+    greetingTimeout: account.timeoutMs ?? 20000,
+    socketTimeout: (account.timeoutMs ?? 20000) + 10000,
+    // Certificate verification is on unless a local loopback test explicitly
+    // sets rejectUnauthorized:false. Plaintext is restricted in index.js.
+    tls: { rejectUnauthorized: smtp.rejectUnauthorized !== false, servername: smtp.host },
+  }
+}
+
+function imapOptions(account) {
+  const imap = account.imap
+  return {
+    host: imap.host,
+    port: imap.port,
+    secure: imap.secure,
+    auth: { user: account.login ?? account.email, pass: account._password },
+    connectionTimeout: account.timeoutMs ?? 20000,
+    greetingTimeout: account.timeoutMs ?? 20000,
+    socketTimeout: account.timeoutMs ?? 30000,
+    doSTARTTLS: Boolean(imap.requireTls ?? !imap.secure),
+    tls: { rejectUnauthorized: imap.rejectUnauthorized !== false, servername: imap.host },
+    logger: false,
+    emitLogs: false,
+  }
+}
+
+export class SmtpTransport {
+  async send({ account, password, message }) {
+    const transport = nodemailer.createTransport(smtpOptions({ ...account, _password: password }))
+    try {
+      const info = await transport.sendMail({
+        from: account.name ? { name: oneLine(account.name), address: account.email } : account.email,
+        to: message.to,
+        subject: message.subject,
+        text: message.body,
+        messageId: message.messageId,
+        inReplyTo: message.inReplyTo ?? undefined,
+        references: message.references?.length ? message.references : undefined,
+        headers: {
+          'X-DSH-Dotmail-Campaign': message.campaignId,
+          'Auto-Submitted': 'no',
+        },
+      })
+      return {
+        accepted: Array.isArray(info.accepted) ? info.accepted.map(String) : [],
+        rejected: Array.isArray(info.rejected) ? info.rejected.map(String) : [],
+        response: String(info.response ?? '').slice(0, 1000),
+        messageId: info.messageId ?? message.messageId,
+      }
+    } catch (error) {
+      // Do not pass the raw SMTP exchange or transport object back to the model.
+      const err = new Error(`SMTP send failed: ${oneLine(error.response ?? error.message).slice(0, 500)}`)
+      err.code = typeof error.code === 'string' ? error.code.slice(0, 80) : 'SMTP_ERROR'
+      // Nodemailer wraps data/envelope stage failures as EENVELOPE/EMESSAGE
+      // even when the peer actually returned a retryable 4xx (e.g. 451).
+      // Preserve the numeric SMTP reply so scheduling can classify 4xx vs 5xx.
+      if (Number.isInteger(error.responseCode) && error.responseCode >= 100 && error.responseCode <= 599) {
+        err.responseCode = error.responseCode
+      }
+      throw err
+    } finally {
+      transport.close()
+    }
+  }
+}
+
+export class ImapInbox {
+  async #connect(account, password) {
+    const client = new ImapFlow(imapOptions({ ...account, _password: password }))
+    client.on('error', () => { /* consumed by awaited commands; avoids unhandled transport errors */ })
+    try {
+      await client.connect()
+    } catch (error) {
+      const err = new Error(`IMAP connect failed: ${oneLine(error.responseText ?? error.message).slice(0, 500)}`)
+      err.code = typeof error.code === 'string' ? error.code.slice(0, 80) : 'IMAP_ERROR'
+      throw err
+    }
+    return client
+  }
+
+  /**
+   * Return the mailbox UID baseline without reading or marking any message.
+   * When `afterUid` is provided, only messages above that UID are read.
+   */
+  async fetch({ account, password, afterUid = null, maxMessages = 20, maxBytes = 262144, onReset }) {
+    const client = await this.#connect(account, password)
+    try {
+      const mailbox = await client.mailboxOpen('INBOX', { readOnly: true })
+      // Some IMAP servers/libraries return UIDVALIDITY as a BigInt. It is an
+      // identifier, not a JSON number; keep the exact decimal text instead of
+      // stringifying an object that contains a BigInt (which throws).
+      if (mailbox.uidValidity === undefined || mailbox.uidValidity === null) throw new Error('IMAP mailbox did not report UIDVALIDITY')
+      const uidValidity = String(mailbox.uidValidity)
+      const uidNext = Number(mailbox.uidNext ?? 0)
+      if (!Number.isSafeInteger(uidNext) || !uidValidity) throw new Error('IMAP mailbox did not report UIDVALIDITY/UIDNEXT')
+      if (afterUid === null || afterUid.uidValidity !== uidValidity) {
+        return { uidValidity, lastUid: Math.max(0, uidNext - 1), messages: [], baseline: true, reset: afterUid !== null }
+      }
+      const startUid = afterUid.lastUid + 1
+      if (uidNext <= startUid) return { uidValidity, lastUid: afterUid.lastUid, messages: [], baseline: false }
+      // Envelope-only discovery is bounded; raw bodies of only eligible small
+      // messages are downloaded. No flags are changed (mailbox is read-only).
+      const found = []
+      for await (const msg of client.fetch(`${startUid}:*`, { uid: true, size: true }, { uid: true })) {
+        if (Number.isSafeInteger(msg.uid) && msg.uid >= startUid) found.push({ uid: msg.uid, size: Number(msg.size ?? 0) })
+      }
+      found.sort((a, b) => a.uid - b.uid)
+      const selected = found.slice(0, maxMessages)
+      const messages = []
+      for (const entry of selected) {
+        if (entry.size > maxBytes) {
+          messages.push({ uid: entry.uid, skipped: 'too_large', size: entry.size })
+          continue
+        }
+        for await (const raw of client.fetch(`${entry.uid}`, { uid: true, source: true }, { uid: true })) {
+          if (raw.uid !== entry.uid || !raw.source) continue
+          let parsed
+          try {
+            parsed = await simpleParser(raw.source, { skipHtmlToText: true, skipTextToHtml: true, maxHtmlLengthToParse: 1 })
+          } catch {
+            messages.push({ uid: entry.uid, skipped: 'unparseable' })
+            continue
+          }
+          const text = parsed.text && parsed.text.trim() ? parsed.text : ''
+          messages.push({
+            uid: entry.uid,
+            messageId: Array.isArray(parsed.messageId) ? parsed.messageId[0] : parsed.messageId ?? null,
+            inReplyTo: parsed.inReplyTo ?? null,
+            references: parsed.references ?? null,
+            subject: parsed.subject ?? '',
+            from: parsed.from?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
+            to: parsed.to?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
+            text,
+            date: parsed.date?.toISOString?.() ?? null,
+            autoSubmitted: oneLine(parsed.headers?.get('auto-submitted') ?? ''),
+            autoReply: oneLine(parsed.headers?.get('x-autoreply') ?? parsed.headers?.get('x-autorespond') ?? ''),
+            authenticationResults: oneLine(parsed.headers?.get('authentication-results') ?? '').slice(0, 2000),
+            size: entry.size,
+          })
+          break
+        }
+      }
+      // Only advance over messages whose processing outcome is durable. A
+      // skipped message is consumed too; it remains available in the mailbox.
+      const lastUid = selected.length > 0 ? selected[selected.length - 1].uid : found.length > 0 ? found[0].uid : Math.max(afterUid.lastUid, uidNext - 1)
+      return { uidValidity, lastUid, messages, baseline: false, reset: false, hasMore: found.length > selected.length }
+    } catch (error) {
+      const err = new Error(`IMAP read failed: ${oneLine(error.responseText ?? error.message).slice(0, 500)}`)
+      err.code = typeof error.code === 'string' ? error.code.slice(0, 80) : 'IMAP_ERROR'
+      throw err
+    } finally {
+      try { await client.logout() } catch { /* connection may already be closed */ }
+    }
+  }
+}

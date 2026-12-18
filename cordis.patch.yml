@@ -1,0 +1,7 @@
+# Host row for the dsh-dotmail bundle. No network action runs until a campaign
+# is created and explicitly approved. For a real mailbox add `accounts:` and an
+# absolute `dataDir:` below. See the configuration section of README.md first.
+- insert:
+    - id: dotmail
+      name: '@edelweiss-snow/dsh-dotmail'
+      config: {}
