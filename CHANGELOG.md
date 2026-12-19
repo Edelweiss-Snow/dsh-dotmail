@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.5 — 2026-12-19
+
+Four Dotmail behaviours that were missing from the panel.
+
+- **Recent emails**: one list of everything received and sent (with direction, peer, subject, time), plus deleting a single record. Deleting never pretends to recall a sent message.
+- **Blocked contacts**: the suppression list now has a panel — add an address, see why it was blocked, unblock it.
+- **Draft-first**: the assistant can write every reply without sending it (`新来信先写草稿`), and a single message can be marked `只写草稿`. The inbox shows the draft with a button that fills the reply box.
+- **Only you can instruct the assistant**: a sender who is neither the mailbox owner nor on your trusted list gets no automatic reply — their mail is material, and answering it needs one of your own instructions. Trusted senders are editable per assistant.
+- Tests: 70 pass, including stranger-not-authorized, recent list/delete, and draft-first.
+
 ## 0.3.4 — 2026-12-19
 
 Two decisions from the panel review: mailboxes have a role, and the assistant has two reply states.

@@ -80,7 +80,7 @@ test('manual mode never auto-replies even when an instruction would match', asyn
 test('mode C answers everything, with a reply the model writes for that letter', async () => {
   const composer = fakeComposer({ body: '收到你的来信，我转告主人后会尽快回复你。' })
   const m = makeEngine({ composer })
-  await m.engine.updateSettings({ replyMode: 'auto' })
+  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: ['alice@example.test', 'anyone@example.test'] })
   const out = await withInbound(m, incoming({ uid: 15, from: [{ address: 'anyone@example.test', name: '' }], text: '你好' }))
 
   assert.equal(out.autoReplied.length, 1, JSON.stringify(out))
@@ -92,7 +92,7 @@ test('mode C answers everything, with a reply the model writes for that letter',
 
 test('without a model nothing is auto-sent: the task waits for a human', async () => {
   const m = makeEngine()
-  await m.engine.updateSettings({ replyMode: 'auto' })
+  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: ['alice@example.test', 'anyone@example.test'] })
   const out = await withInbound(m, incoming({ uid: 16 }))
   assert.equal(m.smtp.sent.length, 0)
   assert.equal(out.awaitingApproval[0].reason, 'no_model')
@@ -101,7 +101,7 @@ test('without a model nothing is auto-sent: the task waits for a human', async (
 
 test('a model failure leaves the task for a human instead of inventing text', async () => {
   const m = makeEngine({ composer: fakeComposer({ fail: true }) })
-  await m.engine.updateSettings({ replyMode: 'auto' })
+  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: ['alice@example.test', 'anyone@example.test'] })
   const out = await withInbound(m, incoming({ uid: 19 }))
 
   assert.equal(m.smtp.sent.length, 0)
@@ -113,7 +113,7 @@ test('a model failure leaves the task for a human instead of inventing text', as
 
 test('the daily auto-reply cap stops the loop even in mode C', async () => {
   const m = makeEngine({ composer: fakeComposer() })
-  await m.engine.updateSettings({ replyMode: 'auto', autoReplyDaily: 1 })
+  await m.engine.updateSettings({ replyMode: 'auto', autoReplyDaily: 1, trustedSenders: ['a@example.test', 'b@example.test'] })
   await m.engine.syncInbox({ accountId: 'test' })
   m.inbox.messages.push(incoming({ uid: 21, messageId: '<a@x>', from: [{ address: 'a@example.test' }] }))
   m.inbox.messages.push(incoming({ uid: 22, messageId: '<b@x>', from: [{ address: 'b@example.test' }] }))
@@ -126,7 +126,7 @@ test('the daily auto-reply cap stops the loop even in mode C', async () => {
 test('a suppressed sender is ignored rather than answered', async () => {
   const m = makeEngine({ composer: fakeComposer() })
   await m.engine.suppress({ accountId: 'test', email: 'gone@example.test', reason: 'opted out' })
-  await m.engine.updateSettings({ replyMode: 'auto' })
+  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: ['alice@example.test', 'anyone@example.test'] })
   const out = await withInbound(m, incoming({ uid: 17, messageId: '<c@x>', from: [{ address: 'gone@example.test' }] }))
 
   assert.equal(m.smtp.sent.length, 0)
@@ -179,7 +179,7 @@ test('the panel can tell whether the assistant has a model at all', () => {
 test('each mailbox has its own assistant, and replies carry the fixed AI disclosure', async () => {
   const composer = fakeComposer({ body: '收到，我去安排。' })
   const m = makeEngine({ composer })
-  await m.engine.updateSettings({ replyMode: 'auto' })
+  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: ['alice@example.test', 'anyone@example.test'] })
   await m.engine.updateAssistantSettings('test', { name: '小助手', selfIntro: '我是小助手。', autoReplyDaily: 5, replyMode: 'auto' })
 
   const assistant = m.engine.assistantFor('test')
@@ -203,7 +203,7 @@ test('each mailbox has its own assistant, and replies carry the fixed AI disclos
 
 test('the disclosure can be switched off per assistant, and instructions stay scoped to one mailbox', async () => {
   const m = makeEngine({ composer: fakeComposer({ body: '好的。' }) })
-  await m.engine.updateAssistantSettings('test', { disclosure: false, replyMode: 'auto' })
+  await m.engine.updateAssistantSettings('test', { disclosure: false, replyMode: 'auto', trustedSenders: ['alice@example.test'] })
   await withInbound(m, incoming({ uid: 32 }))
   assert.doesNotMatch(m.smtp.sent[0].body, /AI 助手/)
 
@@ -224,4 +224,48 @@ test('a personal mailbox is never polled, and the role can be switched back', as
   await m.engine.setAccountRole('test', 'assistant')
   assert.equal(m.engine.accountRole('test'), 'assistant')
   await assert.rejects(m.engine.setAccountRole('ghost', 'assistant'), (e) => e.code === 'ACCOUNT_UNAVAILABLE')
+})
+
+test('a stranger is not an instruction: no automatic reply without your own instruction', async () => {
+  const composer = fakeComposer()
+  const m = makeEngine({ composer })
+  await m.engine.updateSettings({ replyMode: 'auto' })   // owner-only by default
+  const out = await withInbound(m, incoming({ uid: 41, from: [{ address: 'stranger@example.test' }] }))
+
+  assert.equal(m.smtp.sent.length, 0)
+  assert.equal(out.awaitingApproval[0].reason, 'not_authorized')
+  assert.equal(composer.calls.length, 0, 'the model is not asked to answer a stranger')
+
+  // Your own instruction for exactly this kind of mail is the authorization.
+  await m.engine.saveRule({ accountId: 'test', from: 'stranger@example.test', replyBody: '客气回一句，并说会转告主人。' })
+  const again = await withInbound(m, incoming({ uid: 42, from: [{ address: 'stranger@example.test' }] }))
+  assert.equal(again.autoReplied.length, 1)
+})
+
+test('recent emails list both directions, and deleting a record removes only the record', async () => {
+  const m = makeEngine({ composer: fakeComposer({ body: '收到。' }) })
+  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: ['alice@example.test'] })
+  await withInbound(m, incoming({ uid: 51 }))
+
+  const list = m.engine.listMessages({ limit: 20 })
+  assert.equal(list.length, 2, JSON.stringify(list.map(x => x.direction)))
+  assert.deepEqual(list.map(x => x.direction).sort(), ['in', 'out'], 'both directions are listed')
+
+  const inbound = list.find(x => x.direction === 'in')
+  const removed = await m.engine.deleteMessage({ id: inbound.id })
+  assert.equal(removed.deleted, true)
+  assert.equal(m.engine.listMessages({ limit: 20 }).length, 1)
+  assert.equal(m.engine.listTasks({}).length, 0, 'the task is gone too')
+})
+
+test('draft-first writes the reply but keeps it in the inbox for a human to send', async () => {
+  const m = makeEngine({ composer: fakeComposer({ body: '草稿内容，等你确认。' }) })
+  await m.engine.updateSettings({ replyMode: 'auto', draftFirst: true, trustedSenders: ['alice@example.test'] })
+  const out = await withInbound(m, incoming({ uid: 61 }))
+
+  assert.equal(m.smtp.sent.length, 0, 'nothing was sent')
+  assert.equal(out.drafted.length, 1)
+  const full = await m.engine.readTask({ taskId: out.drafted[0].id })
+  assert.equal(full.draft, '草稿内容，等你确认。')
+  assert.equal(full.status, 'drafted')
 })

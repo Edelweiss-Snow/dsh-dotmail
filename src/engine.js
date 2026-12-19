@@ -22,6 +22,15 @@ function text(value, field, { min = 1, max = MESSAGE_LIMIT, multiline = true } =
   return normalized
 }
 
+function normalizeTrustedSenders(raw) {
+  if (!Array.isArray(raw)) fail('INVALID_INPUT', 'trustedSenders must be an array of email addresses')
+  if (raw.length > 20) fail('INVALID_INPUT', 'At most 20 trusted senders are allowed')
+  return [...new Set(raw.map(value => {
+    if (typeof value !== 'string') fail('INVALID_INPUT', 'Each trusted sender must be an email address')
+    return normalizeEmail(value)
+  }))]
+}
+
 function normalizePolicy(input) {
   if (input === undefined || input === null) input = {}
   if (typeof input !== 'object' || Array.isArray(input)) fail('INVALID_POLICY', 'policy must be an object')
@@ -197,6 +206,25 @@ export class DotmailEngine {
 
   #isSuppressed(accountId, email) {
     return Boolean(this.#state.suppressed[accountId]?.[email])
+  }
+
+  /** One flat log so the panel can show a single "Recent emails" list. */
+  #logMail(entry) {
+    this.#state.mailLog ??= []
+    this.#state.mailLog.push({ id: newId('mail'), at: this.clock(), ...entry })
+    if (this.#state.mailLog.length > 500) this.#state.mailLog.splice(0, this.#state.mailLog.length - 500)
+  }
+
+  /**
+   * Dotmail only accepts instructions from the owner. A message from anyone
+   * else is material, not authorization: it may be answered automatically only
+   * when you wrote an instruction that covers it.
+   */
+  #isOwner(account, email) {
+    const list = this.assistantFor(account.id).trustedSenders ?? []
+    const sender = String(email).toLowerCase()
+    return normalizeAccountEmail(account.email).toLowerCase() === sender
+      || list.some(value => String(value).toLowerCase() === sender)
   }
 
   #status(campaign) {
@@ -832,6 +860,7 @@ export class DotmailEngine {
               }
             }
           }
+          this.#logMail({ direction: 'out', accountId: campaign.accountId, to: m.email, subject: m.subject, campaignId: campaign.id, kind: m.kind })
           this.#audit('smtp_accepted', { campaignId: campaign.id, messageId: m.id, kind: m.kind, recipient: m.email })
           result.sent.push({ id: m.id, to: m.email, kind: m.kind, messageId: actual })
           sentThisRun += 1
@@ -969,7 +998,7 @@ export class DotmailEngine {
           results.push({ accountId: id, baseline: true, reset: Boolean(res.reset), replies: [], note: 'Cursor initialized; only new mail from now on is processed.' })
           continue
         }
-        const out = { accountId: id, baseline: false, received: 0, matched: 0, autoIgnored: 0, unmatched: 0, skipped: 0, unsubscribed: [], replies: [], tasks: [], autoReplied: [], autoSkipped: [], awaitingApproval: [], hasMore: Boolean(res.hasMore) }
+        const out = { accountId: id, baseline: false, received: 0, matched: 0, autoIgnored: 0, unmatched: 0, skipped: 0, unsubscribed: [], replies: [], tasks: [], autoReplied: [], autoSkipped: [], awaitingApproval: [], drafted: [], hasMore: Boolean(res.hasMore) }
         const newTasks = []
         let cursorUid = before?.uidValidity === uidValidity ? before.lastUid : 0
         for (const m of res.messages) {
@@ -1092,6 +1121,8 @@ export class DotmailEngine {
       assistantName: typeof s.assistantName === 'string' && s.assistantName.trim() ? oneLine(s.assistantName).slice(0, 60) : 'Dot',
       selfIntro: typeof s.selfIntro === 'string' ? s.selfIntro : '',
       autoReplyDaily: Number.isInteger(s.autoReplyDaily) ? s.autoReplyDaily : 20,
+      trustedSenders: Array.isArray(s.trustedSenders) ? s.trustedSenders.slice(0, 20) : [],
+      draftFirst: s.draftFirst === true,
       updatedAt: s.updatedAt ?? null,
     }
   }
@@ -1104,6 +1135,8 @@ export class DotmailEngine {
       if (patch.replyMode !== undefined && !['auto', 'manual'].includes(patch.replyMode)) {
         fail('INVALID_INPUT', 'replyMode must be auto or manual')
       }
+      if (patch.trustedSenders !== undefined) normalizeTrustedSenders(patch.trustedSenders)
+      if (patch.draftFirst !== undefined && typeof patch.draftFirst !== 'boolean') fail('INVALID_INPUT', 'draftFirst must be true or false')
       if (patch.assistantName !== undefined) {
         if (typeof patch.assistantName !== 'string' || patch.assistantName.length > 60) fail('INVALID_INPUT', 'assistantName must be a string under 60 characters')
       }
@@ -1122,6 +1155,8 @@ export class DotmailEngine {
         assistantName: patch.assistantName ?? current.assistantName,
         selfIntro: patch.selfIntro ?? current.selfIntro,
         autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
+        trustedSenders: patch.trustedSenders === undefined ? current.trustedSenders : normalizeTrustedSenders(patch.trustedSenders),
+        draftFirst: patch.draftFirst ?? current.draftFirst,
         updatedAt: new Date(this.clock()).toISOString(),
       }
       this.#state.settings = next
@@ -1160,6 +1195,8 @@ export class DotmailEngine {
         : defaults.replyMode,
       ccOwner: raw.ccOwner === undefined ? defaults.ccOwner : raw.ccOwner !== false,
       autoReplyDaily: Number.isInteger(raw.autoReplyDaily) ? raw.autoReplyDaily : defaults.autoReplyDaily,
+      trustedSenders: Array.isArray(raw.trustedSenders) ? raw.trustedSenders.slice(0, 20) : defaults.trustedSenders,
+      draftFirst: raw.draftFirst === undefined ? defaults.draftFirst : raw.draftFirst === true,
       // Dotmail stamps every message with an AI disclosure that the model
       // cannot edit. Ours is a fixed line too, switchable per assistant.
       disclosure: raw.disclosure !== false,
@@ -1212,6 +1249,8 @@ export class DotmailEngine {
       }
       if (patch.ccOwner !== undefined && typeof patch.ccOwner !== 'boolean') fail('INVALID_INPUT', 'ccOwner must be true or false')
       if (patch.disclosure !== undefined && typeof patch.disclosure !== 'boolean') fail('INVALID_INPUT', 'disclosure must be true or false')
+      if (patch.trustedSenders !== undefined) normalizeTrustedSenders(patch.trustedSenders)
+      if (patch.draftFirst !== undefined && typeof patch.draftFirst !== 'boolean') fail('INVALID_INPUT', 'draftFirst must be true or false')
 
       this.#state.assistants ??= {}
       const current = this.assistantFor(accountId)
@@ -1223,6 +1262,7 @@ export class DotmailEngine {
         ccOwner: patch.ccOwner ?? current.ccOwner,
         autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
         disclosure: patch.disclosure ?? current.disclosure,
+        trustedSenders: patch.trustedSenders === undefined ? current.trustedSenders : normalizeTrustedSenders(patch.trustedSenders),
         updatedAt: new Date(this.clock()).toISOString(),
       }
       this.#state.assistants[accountId] = next
@@ -1316,6 +1356,7 @@ export class DotmailEngine {
       id: task.id, accountId: task.accountId, from: task.from, fromName: task.fromName ?? '',
       subject: task.subject, receivedAt: task.receivedAtIso, status: task.status,
       ruleId: task.ruleId ?? null, attachments: task.attachments ?? [],
+      draftOnly: Boolean(task.draftOnly), draft: task.draft ?? null,
       ...truncate(task.text, max), untrustedContent: true,
     }
   }
@@ -1375,6 +1416,7 @@ export class DotmailEngine {
       task.repliedAt = this.clock()
       task.replyMessageId = normalizeMessageId(info.messageId) ?? messageId
       this.#state.sentIndex[task.replyMessageId] = { campaignId: `task:${task.id}`, messageId: task.id, recipient: task.from, kind: 'reply' }
+      this.#logMail({ direction: 'out', accountId: account.id, to: task.from, subject: replySubject, taskId: task.id, kind: 'reply' })
       this.#audit('task_replied', { taskId: task.id, to: task.from, auto: task.ruleId ? 'rule' : 'manual' })
       this.#commit()
       return { id: task.id, to: task.from, subject: replySubject, messageId: task.replyMessageId }
@@ -1423,6 +1465,9 @@ export class DotmailEngine {
     // whether it may.
     if (settings.replyMode !== 'auto') return { auto: false, reason: 'manual' }
     const rule = this.matchRule({ accountId: account.id, from: task.from, subject: task.subject, text: task.text })
+    // A stranger's mail is material, not authorization, unless your own
+    // standing instruction already covers exactly this kind of message.
+    if (!rule && !this.#isOwner(account, task.from)) return { auto: false, reason: 'not_authorized' }
     if (!this.composer || (typeof this.composer.available === 'function' && !this.composer.available())) {
       return { auto: false, reason: 'no_model' }
     }
@@ -1430,6 +1475,11 @@ export class DotmailEngine {
       const written = await this.composer.compose({ task, settings, rule, account })
       const body = String(written?.body ?? '').trim()
       if (!body) return { auto: false, reason: 'empty_reply' }
+      // "Write the draft, do not send it" is either a per-message instruction
+      // or the assistant's own preference for every new message.
+      if (settings.draftFirst || task.draftOnly) {
+        return { auto: false, reason: 'draft_only', draft: body, rule, subject: rule?.replySubject || null }
+      }
       return { auto: true, rule, body, subject: rule?.replySubject || null }
     } catch (error) {
       const code = String(error?.code ?? 'COMPOSE_FAILED')
@@ -1453,6 +1503,14 @@ export class DotmailEngine {
       }
       const plan = await this.#autoReplyPlan(task, account)
       if (!plan.auto) {
+        if (plan.reason === 'draft_only') {
+          task.draft = plan.draft
+          task.draftSubject = plan.subject ?? null
+          task.status = 'drafted'
+          this.#audit('task_drafted', { taskId: task.id })
+          out.drafted.push({ id: task.id, from: task.from, reason: 'draft_only' })
+          continue
+        }
         out.awaitingApproval.push({ id: task.id, from: task.from, reason: plan.reason })
         continue
       }
@@ -1472,6 +1530,80 @@ export class DotmailEngine {
         out.autoSkipped.push({ id: task.id, reason: String(error?.code ?? 'ERROR') })
       }
     }
+  }
+
+  /** One list for the panel: everything received and everything sent. */
+  listMessages({ accountId, limit = 50 } = {}) {
+    const max = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 50, 200))
+    const inbound = Object.values(this.#state.tasks ?? {})
+      .filter(t => accountId === undefined || t.accountId === accountId)
+      .map(t => ({
+        id: `task:${t.id}`, taskId: t.id, direction: 'in', accountId: t.accountId,
+        peer: t.from, peerName: t.fromName ?? '', subject: t.subject, at: t.receivedAt,
+        status: t.status, untrusted: true, hasAttachments: (t.attachments ?? []).length > 0,
+      }))
+    const outbound = (this.#state.mailLog ?? [])
+      .filter(m => accountId === undefined || m.accountId === accountId)
+      .map(m => ({
+        id: m.id, direction: 'out', accountId: m.accountId, peer: m.to,
+        subject: m.subject ?? '', at: m.at, status: 'accepted', kind: m.kind ?? 'reply',
+      }))
+    return [...inbound, ...outbound].sort((a, b) => b.at - a.at).slice(0, max)
+  }
+
+  async deleteMessage({ id } = {}) {
+    return this.#serial(async () => {
+      const key = String(id ?? '')
+      if (key.startsWith('task:')) {
+        const taskId = key.slice(5)
+        if (!this.#state.tasks?.[taskId]) fail('TASK_NOT_FOUND', `Unknown message: ${key}`)
+        delete this.#state.tasks[taskId]
+        this.#audit('message_deleted', { id: key })
+        this.#commit()
+        return { deleted: true, id: key }
+      }
+      const index = (this.#state.mailLog ?? []).findIndex(m => m.id === key)
+      if (index < 0) fail('MESSAGE_NOT_FOUND', `Unknown message: ${key}`)
+      this.#state.mailLog.splice(index, 1)
+      this.#audit('message_deleted', { id: key })
+      this.#commit()
+      return { deleted: true, id: key }
+    })
+  }
+
+  /** "Draft it, don't send it" for one message. */
+  async setTaskDraftOnly({ taskId, draftOnly = true } = {}) {
+    return this.#serial(async () => {
+      const task = this.#state.tasks?.[taskId]
+      if (!task) fail('TASK_NOT_FOUND', `Unknown task: ${taskId}`)
+      if (typeof draftOnly !== 'boolean') fail('INVALID_INPUT', 'draftOnly must be true or false')
+      task.draftOnly = draftOnly
+      this.#commit()
+      return { id: taskId, draftOnly }
+    })
+  }
+
+  listSuppressed({ accountId } = {}) {
+    const ids = accountId ? [accountId] : this.listAccounts()
+    const rows = []
+    for (const id of ids) {
+      for (const [email, meta] of Object.entries(this.#state.suppressed?.[id] ?? {})) {
+        rows.push({ accountId: id, email, reason: meta.reason ?? '', at: meta.at ?? null })
+      }
+    }
+    return rows
+  }
+
+  async unsuppress({ accountId, email } = {}) {
+    return this.#serial(async () => {
+      if (typeof accountId !== 'string' || !accountId) fail('INVALID_INPUT', 'accountId is required')
+      const normalized = normalizeEmail(email)
+      if (!this.#state.suppressed?.[accountId]?.[normalized]) return { removed: false, accountId, email: normalized }
+      delete this.#state.suppressed[accountId][normalized]
+      this.#audit('unsuppressed', { accountId, email: normalized })
+      this.#commit()
+      return { removed: true, accountId, email: normalized }
+    })
   }
 
   async auditLog({ campaignId, limit = 30 } = {}) {

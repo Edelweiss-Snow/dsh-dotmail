@@ -132,7 +132,9 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         const settings = engine.settings ?? null
         const assistant = typeof engine.assistantStatus === 'function' ? engine.assistantStatus() : null
         const assistants = typeof engine.listAssistants === 'function' ? engine.listAssistants() : []
-        const data = { accounts, campaigns, replies, counts, rules, tasks, settings, assistants, assistant, serverNow: new Date().toISOString() }
+        const messages = typeof engine.listMessages === 'function' ? engine.listMessages({ limit: 30 }) : []
+        const blocked = typeof engine.listSuppressed === 'function' ? engine.listSuppressed() : []
+        const data = { accounts, campaigns, replies, counts, rules, tasks, messages, blocked, settings, assistants, assistant, serverNow: new Date().toISOString() }
         return sendOk(res, data)
       }
       const body = await readJson(req, route === 'attachments/upload' ? UPLOAD_BODY_LIMIT : BODY_LIMIT)
@@ -182,13 +184,13 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (body.accountId !== undefined && typeof engine.updateAssistantSettings === 'function') {
           if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId must be a mailbox id')
           const patch = {}
-          for (const key of ['name', 'selfIntro', 'replyMode', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure']) {
+          for (const key of ['name', 'selfIntro', 'replyMode', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure', 'draftFirst', 'trustedSenders']) {
             if (body[key] !== undefined) patch[key] = body[key]
           }
           return sendOk(res, await engine.updateAssistantSettings(body.accountId, patch))
         }
         const patch = {}
-        for (const key of ['permissionMode', 'replyMode', 'ccOwner', 'assistantName', 'selfIntro', 'autoReplyDaily']) {
+        for (const key of ['permissionMode', 'replyMode', 'ccOwner', 'assistantName', 'selfIntro', 'autoReplyDaily', 'draftFirst', 'trustedSenders']) {
           if (body[key] !== undefined) patch[key] = body[key]
         }
         return sendOk(res, await engine.updateSettings(patch))
@@ -212,6 +214,26 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
       if (route === 'tasks/status') {
         if (typeof body.taskId !== 'string' || typeof body.status !== 'string') fail('INVALID_INPUT', 'taskId and status are required')
         return sendOk(res, await engine.setTaskStatus({ taskId: body.taskId, status: body.status }))
+      }
+      if (route === 'messages/delete') {
+        if (typeof engine.deleteMessage !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Recent messages are not available')
+        if (typeof body.id !== 'string' || !body.id) fail('INVALID_INPUT', 'id is required')
+        return sendOk(res, await engine.deleteMessage({ id: body.id }))
+      }
+      if (route === 'tasks/draft') {
+        if (typeof engine.setTaskDraftOnly !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Draft-only mode is not available')
+        if (typeof body.taskId !== 'string' || !body.taskId) fail('INVALID_INPUT', 'taskId is required')
+        return sendOk(res, await engine.setTaskDraftOnly({ taskId: body.taskId, draftOnly: body.draftOnly !== false }))
+      }
+      if (route === 'blocked/add') {
+        if (typeof engine.suppress !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Blocking is not available')
+        if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId is required')
+        return sendOk(res, await engine.suppress({ accountId: body.accountId, email: body.email, reason: body.reason ?? 'blocked-from-panel' }))
+      }
+      if (route === 'blocked/remove') {
+        if (typeof engine.unsuppress !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Blocking is not available')
+        if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId is required')
+        return sendOk(res, await engine.unsuppress({ accountId: body.accountId, email: body.email }))
       }
       if (route === 'tasks/reply') {
         if (typeof body.taskId !== 'string' || typeof body.body !== 'string') fail('INVALID_INPUT', 'taskId and body are required')

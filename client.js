@@ -19,6 +19,26 @@ window.__ModuleLoader__.load({
       tabOverview: '概览',
       tabCompose: '写新邮件',
       tabInbox: '收件箱',
+      tabRecent: '最近邮件',
+      recentTitle: '最近邮件',
+      recentHelp: '助手收到和发出的每一封。删除只影响这里的记录，已经发出的信收不回来。',
+      recentEmpty: '还没有收发记录。',
+      dirIn: '收到',
+      dirOut: '发出',
+      confirmDeleteMail: '删除这条记录？已发出的邮件对方仍然收得到。',
+      draftOnlyLabel: '这封只写草稿，不要自动发',
+      draftFirstLabel: '新来信先写草稿，不直接发出',
+      trustedLabel: '还有谁能给助手下指令',
+      trustedHelp: '每行一个邮箱。其他人发来的信只当素材，除非你为这类信写了一条指示。',
+      trustedPh: '例如：1759279542@qq.com',
+      assistantDraft: '助手写好的草稿',
+      useDraft: '填进回复框',
+      blockedTitle: '阻止名单',
+      blockedHelp: '这些地址发来的信会被忽略，也不会自动回。',
+      blockedEmpty: '还没有阻止任何人。',
+      blockPlaceholder: '要阻止的邮箱地址',
+      blockAdd: '阻止',
+      unblock: '解除阻止',
       tabAccounts: '邮箱设置',
       noAccounts: '还没有邮箱账号。先添加一个，Dotmail 才能发信和收信。',
       addAccount: '添加邮箱账号',
@@ -243,7 +263,24 @@ window.__ModuleLoader__.load({
     const en = {
       panel: 'Dotmail', title: 'Dotmail', subtitle: 'Review the exact drafts, tick to confirm, then send.',
       loading: 'Loading…', refresh: 'Refresh', syncInbox: 'Fetch new replies',
-      tabOverview: 'Overview', tabCompose: 'Compose', tabInbox: 'Inbox', tabAccounts: 'Mailbox',
+      tabOverview: 'Overview', tabCompose: 'Compose', tabInbox: 'Inbox', tabRecent: 'Recent', tabAccounts: 'Mailbox',
+      draftFirstLabel: 'Draft new mail first, never send it directly',
+      trustedLabel: 'More people who may instruct the assistant',
+      trustedHelp: 'One address per line. Anyone else\'s mail is material unless an instruction of yours covers it.',
+      trustedPh: 'e.g. 1759279542@qq.com',
+      recentTitle: 'Recent emails',
+      recentHelp: 'Everything the assistant received and sent. Deleting only removes this record; sent mail cannot be recalled.',
+      recentEmpty: 'Nothing yet.',
+      dirIn: 'In', dirOut: 'Out',
+      confirmDeleteMail: 'Delete this record? Mail already sent still reaches the other side.',
+      draftOnlyLabel: 'Draft only for this message — do not send automatically',
+      assistantDraft: 'The assistant wrote this draft',
+      useDraft: 'Use in the reply box',
+      blockedTitle: 'Blocked contacts',
+      blockedHelp: 'Mail from these addresses is ignored and never answered.',
+      blockedEmpty: 'Nobody is blocked.',
+      blockPlaceholder: 'Address to block',
+      blockAdd: 'Block', unblock: 'Unblock',
       noAccounts: 'No mailbox yet. Add one before sending or receiving.', addAccount: 'Add mailbox',
       accountId: 'Account id', accountIdHelp: 'lowercase letters, digits, - or _', accountEmail: 'Email address',
       accountName: 'Sender name', accountLogin: 'Login (optional)', accountPassword: 'Password or app password',
@@ -432,6 +469,10 @@ window.__ModuleLoader__.load({
         taskStatus: body => request('tasks/status', body),
         saveSettings: body => request('settings/save', body),
         setAccountRole: body => request('accounts/role', body),
+        deleteMessage: body => request('messages/delete', body),
+        setTaskDraftOnly: body => request('tasks/draft', body),
+        blockSender: body => request('blocked/add', body),
+        unblockSender: body => request('blocked/remove', body),
         saveRule: body => request('rules/save', body),
         deleteRule: body => request('rules/delete', body),
         proposeReply: body => request('replies/propose', body),
@@ -1244,6 +1285,64 @@ window.__ModuleLoader__.load({
       replied: t('statusReplied'), drafted: t('statusDrafted'),
     })[status] ?? status
 
+    function BlockedList({ api, t, state, onChanged, setError }) {
+      const rows = state?.blocked ?? []
+      const accounts = state?.accounts ?? []
+      const [form, setForm] = useState({ accountId: accounts[0]?.id ?? '', email: '' })
+      const [busy, setBusy] = useState('')
+      const add = async () => {
+        setBusy('add')
+        try { await api.blockSender({ accountId: form.accountId, email: form.email }); setForm({ ...form, email: '' }); onChanged?.() }
+        catch (e) { setError?.(e.message) } finally { setBusy('') }
+      }
+      const remove = async (row) => {
+        setBusy(row.email)
+        try { await api.unblockSender({ accountId: row.accountId, email: row.email }); onChanged?.() }
+        catch (e) { setError?.(e.message) } finally { setBusy('') }
+      }
+      return h(Card, { title: t('blockedTitle') },
+        h('p', { className: 'dm-help' }, t('blockedHelp')),
+        rows.length === 0
+          ? h('div', { className: 'dm-empty' }, t('blockedEmpty'))
+          : h('div', { className: 'dm-list' }, rows.map(row => h('div', { className: 'dm-list-row', key: `${row.accountId}:${row.email}` },
+            h('div', { className: 'dm-list-main' },
+              h('strong', null, row.email),
+              h('span', { className: 'dm-muted' }, `${row.accountId}${row.reason ? ` · ${row.reason}` : ''}`)),
+            h('div', { className: 'dm-badges' },
+              h(Button, { kind: 'ghost', disabled: busy === row.email, onClick: () => remove(row) }, t('unblock')))))),
+        h('div', { className: 'dm-row' },
+          accounts.length > 1
+            ? h('select', { value: form.accountId, onChange: e => setForm({ ...form, accountId: e.target.value }) },
+              accounts.map(a => h('option', { key: a.id, value: a.id }, a.email ?? a.id)))
+            : null,
+          h('input', { className: 'dm-grow', placeholder: t('blockPlaceholder'), value: form.email, onChange: e => setForm({ ...form, email: e.target.value }) }),
+          h(Button, { kind: 'primary', disabled: busy === 'add' || !form.email.trim() || !form.accountId, onClick: add }, t('blockAdd'))))
+    }
+
+    function RecentEmails({ api, t, state, onChanged }) {
+      const rows = state?.messages ?? []
+      const [busy, setBusy] = useState('')
+      const [error, setError] = useState('')
+      const remove = async (row) => {
+        if (!window.confirm(t('confirmDeleteMail'))) return
+        setBusy(row.id)
+        try { await api.deleteMessage({ id: row.id }); onChanged?.() } catch (e) { setError(e.message) } finally { setBusy('') }
+      }
+      return h('div', { className: 'dm-stack' },
+        h(ErrorNote, { error, onClose: () => setError('') }),
+        h(Card, { title: t('recentTitle') },
+          h('p', { className: 'dm-help' }, t('recentHelp')),
+          rows.length === 0
+            ? h('div', { className: 'dm-empty' }, t('recentEmpty'))
+            : h('div', { className: 'dm-list' }, rows.map(row => h('div', { className: 'dm-list-row', key: row.id },
+              h('div', { className: 'dm-list-main' },
+                h('strong', null, `${row.direction === 'in' ? '←' : '→'} ${row.peerName ? `${row.peerName} · ` : ''}${row.peer}`),
+                h('span', { className: 'dm-muted' }, `${row.subject || t('noSubject')} · ${fmtTime(row.at)}`)),
+              h('div', { className: 'dm-badges' },
+                h(Badge, { tone: row.direction === 'in' ? 'info' : 'good' }, row.direction === 'in' ? t('dirIn') : t('dirOut')),
+                h(Button, { kind: 'ghost', disabled: busy === row.id, onClick: () => remove(row) }, t('delete'))))))))
+    }
+
     function Inbox({ api, t, state, onError }) {
       const [openId, setOpenId] = useState(null)
       const [detail, setDetail] = useState(null)
@@ -1311,7 +1410,26 @@ window.__ModuleLoader__.load({
                 : null,
               h('div', { className: 'dm-note dm-note-warn' }, t('untrusted')),
               h('pre', { className: 'dm-inbox-body' }, detail.text || '(空)'),
+              detail.draft
+                ? h('div', { className: 'dm-note dm-note-good' },
+                  h('div', null, t('assistantDraft')),
+                  h('pre', { className: 'dm-inbox-draft' }, detail.draft),
+                  h('div', { className: 'dm-row' },
+                    h(Button, { kind: 'primary', onClick: () => setReply(detail.draft) }, t('useDraft'))))
+                : null,
               h('div', { className: 'dm-inbox-reply' },
+                h('label', { className: 'dm-inline' },
+                  h('input', {
+                    type: 'checkbox', checked: Boolean(detail.draftOnly),
+                    onChange: async e => {
+                      const draftOnly = e.target.checked
+                      try {
+                        await api.setTaskDraftOnly({ taskId: detail.id, draftOnly })
+                        setDetail(prev => prev ? { ...prev, draftOnly } : prev)
+                      } catch (err) { onError?.(err.message) }
+                    },
+                  }),
+                  h('span', null, t('draftOnlyLabel'))),
                 h('textarea', {
                   rows: 5, value: reply, placeholder: t('replyPlaceholder'),
                   onChange: e => setReply(e.target.value),
@@ -1340,6 +1458,8 @@ window.__ModuleLoader__.load({
         selfIntro: current?.selfIntro ?? '',
         autoReplyDaily: current?.autoReplyDaily ?? 20,
         disclosure: current?.disclosure !== false,
+        draftFirst: current?.draftFirst === true,
+        trustedSenders: (current?.trustedSenders ?? []).join('\n'),
       })
       const [form, setForm] = useState(initial)
       useEffect(() => { setForm(initial()) }, [accountId])
@@ -1355,7 +1475,11 @@ window.__ModuleLoader__.load({
       const saveSettings = async () => {
         setBusy('save'); setError(''); setNotice('')
         try {
-          await api.saveSettings({ ...form, accountId })
+          await api.saveSettings({
+            ...form,
+            trustedSenders: String(form.trustedSenders ?? '').split(/[\s,;]+/).map(x => x.trim()).filter(Boolean),
+            accountId,
+          })
           setNotice(t('saved')); onChanged?.()
         } catch (e) { setError(e.message) } finally { setBusy('') }
       }
@@ -1407,6 +1531,11 @@ window.__ModuleLoader__.load({
           h('label', { className: 'dm-inline' },
             h('input', { type: 'checkbox', checked: form.disclosure, onChange: e => set({ disclosure: e.target.checked }) }),
             h('span', null, t('disclosureLabel'))),
+          h('label', { className: 'dm-inline' },
+            h('input', { type: 'checkbox', checked: form.draftFirst, onChange: e => set({ draftFirst: e.target.checked }) }),
+            h('span', null, t('draftFirstLabel'))),
+          h(Field, { label: t('trustedLabel'), help: t('trustedHelp') },
+            h('textarea', { rows: 2, value: form.trustedSenders, placeholder: t('trustedPh'), onChange: e => set({ trustedSenders: e.target.value }) })),
           h(Field, { label: t('selfIntroLabel'), help: t('selfIntroHelp') },
             h('input', { value: form.selfIntro, onChange: e => set({ selfIntro: e.target.value }), placeholder: t('selfIntroPh') })),
           h('div', { className: 'dm-grid2' },
@@ -1474,7 +1603,7 @@ window.__ModuleLoader__.load({
 
       const openCampaign = (id) => { setCampaignId(id); setTab('campaign') }
       const tabs = [
-        ['overview', t('tabOverview')], ['compose', t('tabCompose')], ['inbox', t('tabInbox')], ['accounts', t('tabAccounts')],
+        ['overview', t('tabOverview')], ['compose', t('tabCompose')], ['inbox', t('tabInbox')], ['recent', t('tabRecent')], ['accounts', t('tabAccounts')],
       ]
       return h('div', { className: 'dm-page' },
         h('header', { className: 'dm-head' },
@@ -1505,6 +1634,9 @@ window.__ModuleLoader__.load({
             onChanged: refresh,
           })
           : null,
+        state && tab === 'recent'
+          ? h(RecentEmails, { api, t, state, onChanged: refresh })
+          : null,
         state && tab === 'compose'
           ? h(Compose, { api, t, state, onCreated: async (id) => { await refresh(); openCampaign(id) } })
           : null,
@@ -1526,6 +1658,7 @@ window.__ModuleLoader__.load({
                 onEdit: (account) => { setEditing(account); setAddingAccount(false) },
                 setError,
               })),
+            h(BlockedList, { api, t, state, onChanged: refresh, setError }),
             (addingAccount || editing)
               ? h('div', { ref: accountFormRef },
                 h(Card, { title: editing ? `编辑 ${editing.email}` : t('addAccount') },
