@@ -35,15 +35,31 @@ export function fakeSmtp({ fail } = {}) {
   }
 }
 
-export function fakeInbox(messages = []) {
+export function fakeInbox(messages = [], { attachments = [] } = {}) {
   const calls = []
+  const attachmentCalls = []
   return {
-    calls, messages,
+    calls, messages, attachmentCalls,
     async fetch(args) {
       calls.push(args)
       return args.afterUid === null
         ? { uidValidity: '42', lastUid: 10, messages: [], baseline: true, reset: false }
         : { uidValidity: '42', lastUid: 10 + messages.length, messages: messages.splice(0), baseline: false, reset: false }
+    },
+    // Mirrors ImapInbox.fetchAttachments: named files, capped total size.
+    async fetchAttachments({ uid, indexes, maxBytes = 8 * 1024 * 1024 }) {
+      attachmentCalls.push({ uid, indexes })
+      let budget = maxBytes
+      const wanted = Array.isArray(indexes) && indexes.length ? indexes : attachments.map((_, i) => i)
+      const out = []
+      for (const index of wanted) {
+        const file = attachments[index]
+        if (!file) continue
+        if (file.data.length > budget) { out.push({ index, filename: file.filename, skipped: 'too_large', size: file.data.length }); continue }
+        budget -= file.data.length
+        out.push({ index, filename: file.filename, contentType: file.contentType, size: file.data.length, content: file.data })
+      }
+      return { attachments: out, total: attachments.length }
     },
   }
 }
@@ -61,8 +77,8 @@ export function fakeComposer({ body, fail } = {}) {
     // a missing model is `composer === null`.
     available: () => true,
     status: () => ({ ready: true, provider: 'test', model: 'fake-model' }),
-    async compose({ task, settings, rule }) {
-      calls.push({ task, settings, rule })
+    async compose({ task, settings, rule, audience, attachments, history }) {
+      calls.push({ task, settings, rule, audience, attachments, history })
       if (fail) throw Object.assign(new Error('model down'), { code: 'COMPOSE_FAILED' })
       return { body: body ?? `由助手自己写的回信（${task.subject}）` }
     },

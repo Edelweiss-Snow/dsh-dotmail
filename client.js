@@ -30,6 +30,7 @@ window.__ModuleLoader__.load({
       deleteRecord: '删除',
       draftOnlyLabel: '这封只写草稿，不要自动发',
       draftFirstLabel: '新来信先写草稿，不直接发出',
+      memoryLabel: '记得和这个人的上次往来（回信时会参考）',
       trustedLabel: '还有谁能给助手下指令',
       trustedHelp: '每行一个邮箱。其他人发来的信只当素材，除非你为这类信写了一条指示。',
       trustedPh: '例如：1759279542@qq.com',
@@ -209,6 +210,17 @@ window.__ModuleLoader__.load({
       noTasks: '还没有收到邮件。点上方「收取新回复」检查邮箱。',
       pickTask: '从左边选一封邮件',
       noSubject: '(无主题)',
+      doctorTitle: '自检',
+      doctorHelp: '检查这台机器现在到底能不能收信、回信、发信。缺一项就会告诉你怎么补。',
+      doctorAllGood: '检查都通过了。',
+      doctorModel: '回复用的模型',
+      doctorNoModel: '没有可用的模型，助手无法自己写回信',
+      doctorQueue: '当前队列',
+      doctorOpen: '待处理',
+      doctorTasks: '累计来信',
+      doctorBlocked: '已阻止',
+      selftest: '发一封测试信给我',
+      selftestSent: '测试信已交给服务器，收件人：',
       pause: '暂停邮箱',
       resume: '恢复邮箱',
       pausedBadge: '已暂停',
@@ -220,6 +232,10 @@ window.__ModuleLoader__.load({
       handoffDirectWhy: '这封是直接发给助手的：回信只发给你。',
       handoffMaterialWhy: '这封来自其他人：回信只发回给发件人本人，不会扩散。',
       replyGoesTo: '回信会发给',
+      readAttachment: '读取内容',
+      readAttachmentHelp: '从邮箱取回这个附件并抽出文字。文件不会被保存。',
+      attachmentEmpty: '没有可读的文字',
+      attachmentTruncated: '内容较长，只显示了前面一部分。',
       replyPlaceholder: '在这里写回信…',
       sendReply: '发送回信',
       ignoreTask: '忽略这封',
@@ -279,6 +295,7 @@ window.__ModuleLoader__.load({
       lastCheck: 'Last checked',
       tabOverview: 'Overview', tabCompose: 'Compose', tabInbox: 'Inbox', tabRecent: 'Recent', tabAccounts: 'Mailbox',
       draftFirstLabel: 'Draft new mail first, never send it directly',
+      memoryLabel: 'Remember earlier exchanges with this person',
       trustedLabel: 'More people who may instruct the assistant',
       trustedHelp: 'One address per line. Anyone else\'s mail is material unless an instruction of yours covers it.',
       trustedPh: 'e.g. 1759279542@qq.com',
@@ -400,6 +417,17 @@ window.__ModuleLoader__.load({
       noTasks: 'No mail yet. Use Fetch new replies above.',
       pickTask: 'Pick a message on the left',
       noSubject: '(no subject)',
+      doctorTitle: 'Self-check',
+      doctorHelp: 'Checks whether this machine can actually receive, answer and send. Anything missing comes with the fix.',
+      doctorAllGood: 'Everything checks out.',
+      doctorModel: 'Reply model',
+      doctorNoModel: 'No model available, so the assistant cannot write replies',
+      doctorQueue: 'Queue',
+      doctorOpen: 'open',
+      doctorTasks: 'received',
+      doctorBlocked: 'blocked',
+      selftest: 'Email me a test message',
+      selftestSent: 'The test message was handed to the server for:',
       pause: 'Pause mailbox',
       resume: 'Resume mailbox',
       pausedBadge: 'Paused',
@@ -411,6 +439,10 @@ window.__ModuleLoader__.load({
       handoffDirectWhy: 'This was sent to the assistant directly: the answer goes to you only.',
       handoffMaterialWhy: 'This came from someone else: the answer goes back to the sender alone.',
       replyGoesTo: 'The answer goes to',
+      readAttachment: 'read',
+      readAttachmentHelp: 'Fetch this attachment from the mailbox and extract its text. The file is not stored.',
+      attachmentEmpty: 'Nothing readable found',
+      attachmentTruncated: 'The file is long; only the beginning is shown.',
       replyPlaceholder: 'Write your reply…',
       sendReply: 'Send reply',
       ignoreTask: 'Ignore',
@@ -496,8 +528,10 @@ window.__ModuleLoader__.load({
         saveSettings: body => request('settings/save', body),
         setAccountRole: body => request('accounts/role', body),
         setAccountPaused: body => request('accounts/pause', body),
+        sendSelfTest: body => request('selftest', body),
         deleteMessage: body => request('messages/delete', body),
         setTaskDraftOnly: body => request('tasks/draft', body),
+        readAttachment: body => request('tasks/attachment', body),
         blockSender: body => request('blocked/add', body),
         unblockSender: body => request('blocked/remove', body),
         saveRule: body => request('rules/save', body),
@@ -922,7 +956,38 @@ window.__ModuleLoader__.load({
               : h('span', { className: 'dm-help' }, '来自插件配置'))))))
     }
 
-    function Overview({ t, state, openCampaign }) {
+    function Doctor({ api, t, state, onChanged }) {
+      const doctor = state?.doctor ?? null
+      const [busy, setBusy] = useState('')
+      const [note, setNote] = useState('')
+      const [error, setError] = useState('')
+      if (!doctor) return null
+      const failing = (doctor.checks ?? []).filter(c => !c.ok)
+      const send = async () => {
+        setBusy('send'); setNote(''); setError('')
+        try {
+          const out = await api.sendSelfTest({})
+          setNote(`${t('selftestSent')} ${out.to}`)
+          onChanged?.()
+        } catch (e) { setError(e.message) } finally { setBusy('') }
+      }
+      return h(Card, { title: t('doctorTitle'), actions: h(Button, { disabled: Boolean(busy), onClick: send }, busy ? t('sending') : t('selftest')) },
+        h('p', { className: 'dm-help' }, t('doctorHelp')),
+        failing.length === 0
+          ? h('div', { className: 'dm-note dm-note-good' }, t('doctorAllGood'))
+          : h('div', { className: 'dm-checks' }, failing.map(check =>
+            h('div', { className: 'dm-check', key: check.id },
+              h('strong', null, `· ${check.label}`),
+              h('span', { className: 'dm-muted' }, check.hint)))),
+        note ? h('div', { className: 'dm-note dm-note-good' }, note) : null,
+        error ? h('div', { className: 'dm-note dm-note-bad' }, error) : null,
+        h('p', { className: 'dm-help' },
+          `${t('doctorModel')}：${doctor.model?.ready ? `${doctor.model.provider} / ${doctor.model.model}` : t('doctorNoModel')}`),
+        h('p', { className: 'dm-help' },
+          `${t('doctorQueue')}：${t('doctorOpen')} ${doctor.counts?.open ?? 0} · ${t('doctorTasks')} ${doctor.counts?.tasks ?? 0} · ${t('doctorBlocked')} ${doctor.counts?.suppressed ?? 0}`))
+    }
+
+    function Overview({ api, t, state, openCampaign, onChanged }) {
       const counts = state?.counts ?? {}
       const accounts = state?.accounts ?? []
       const campaigns = state?.campaigns ?? []
@@ -950,6 +1015,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dm-stack' },
         h('div', { className: 'dm-stats' }, statItems),
         emptyAccounts,
+        h(Doctor, { api, t, state, onChanged }),
         h(Card, { title: t('campaignList') },
           campaigns.length === 0
             ? h('div', { className: 'dm-empty' }, t('noCampaigns'))
@@ -1387,12 +1453,14 @@ window.__ModuleLoader__.load({
       const [reply, setReply] = useState('')
       const [busy, setBusy] = useState('')
       const [notice, setNotice] = useState('')
+      const [reads, setReads] = useState({})
       const tasks = state?.tasks ?? []
       const mode = state?.settings?.permissionMode ?? 'B'
 
       const openTask = async (task) => {
         setBusy('read'); setNotice(''); setReply('')
         try {
+          setReads({})
           setDetail(await api.readTask({ taskId: task.id }))
           setOpenId(task.id)
           if (task.status === 'new') { try { await api.taskStatus({ taskId: task.id, status: 'read' }) } catch { /* non-fatal */ } }
@@ -1405,6 +1473,14 @@ window.__ModuleLoader__.load({
           await api.replyTask({ taskId: detail.id, body: reply })
           setNotice(t('taskReplied')); setReply('')
           setDetail(prev => prev ? { ...prev, status: 'replied' } : prev)
+        } catch (e) { onError?.(e.message) } finally { setBusy('') }
+      }
+      const readAttachment = async (index) => {
+        if (!detail) return
+        setBusy(`read-att-${index}`)
+        try {
+          const result = await api.readAttachment({ taskId: detail.id, index })
+          setReads(prev => ({ ...prev, [index]: result }))
         } catch (e) { onError?.(e.message) } finally { setBusy('') }
       }
       const ignore = async () => {
@@ -1457,8 +1533,26 @@ window.__ModuleLoader__.load({
                   ? h('span', { className: 'dm-muted' }, `${t('replyGoesTo')}：${(detail.replyTo ?? []).join('、')}`)
                   : null),
               detail.attachments.length
-                ? h('div', { className: 'dm-chips' }, detail.attachments.map(a =>
-                  h('span', { className: 'dm-chip', key: a.filename }, `${a.filename} · ${fmtSize(a.size)}`)))
+                ? h('div', { className: 'dm-chips' }, detail.attachments.map((a, index) =>
+                  h('button', {
+                    type: 'button', key: `${a.filename}-${index}`,
+                    className: `dm-chip dm-chip-btn${reads[index] ? ' is-read' : ''}`,
+                    title: t('readAttachmentHelp'),
+                    onClick: () => readAttachment(index),
+                  }, `${a.filename} · ${fmtSize(a.size)}${reads[index] ? '' : ' · ' + t('readAttachment')}`)))
+                : null,
+              detail.attachments.length && Object.keys(reads).length
+                ? h('div', { className: 'dm-attachment-reads' }, detail.attachments.map((a, index) => {
+                  const read = reads[index]
+                  if (!read) return null
+                  return h('div', { className: 'dm-note dm-note-info', key: `read-${index}` },
+                    h('strong', null, read.filename || a.filename),
+                    read.kind ? h('span', { className: 'dm-muted' }, ` · ${read.kind}`) : null,
+                    read.text
+                      ? h('pre', { className: 'dm-inbox-draft' }, read.text)
+                      : h('p', null, read.note || t('attachmentEmpty')),
+                    read.truncated ? h('p', { className: 'dm-help' }, t('attachmentTruncated')) : null)
+                }))
                 : null,
               h('div', { className: 'dm-note dm-note-warn' }, t('untrusted')),
               h('pre', { className: 'dm-inbox-body' }, detail.text || '(空)'),
@@ -1511,6 +1605,7 @@ window.__ModuleLoader__.load({
         autoReplyDaily: current?.autoReplyDaily ?? 20,
         disclosure: current?.disclosure !== false,
         draftFirst: current?.draftFirst === true,
+        memory: current?.memory !== false,
         trustedSenders: (current?.trustedSenders ?? []).join('\n'),
       })
       const [form, setForm] = useState(initial)
@@ -1586,6 +1681,9 @@ window.__ModuleLoader__.load({
           h('label', { className: 'dm-inline' },
             h('input', { type: 'checkbox', checked: form.draftFirst, onChange: e => set({ draftFirst: e.target.checked }) }),
             h('span', null, t('draftFirstLabel'))),
+          h('label', { className: 'dm-inline' },
+            h('input', { type: 'checkbox', checked: form.memory, onChange: e => set({ memory: e.target.checked }) }),
+            h('span', null, t('memoryLabel'))),
           h(Field, { label: t('trustedLabel'), help: t('trustedHelp') },
             h('textarea', { rows: 2, value: form.trustedSenders, placeholder: t('trustedPh'), onChange: e => set({ trustedSenders: e.target.value }) })),
           h(Field, { label: t('selfIntroLabel'), help: t('selfIntroHelp') },
@@ -1681,7 +1779,7 @@ window.__ModuleLoader__.load({
             h('p', null, t('noAccounts')),
             h(Button, { kind: 'primary', onClick: () => { setTab('accounts'); setAddingAccount(true) } }, t('addAccount')))
           : null,
-        state && tab === 'overview' ? h(Overview, { t, state, openCampaign }) : null,
+        state && tab === 'overview' ? h(Overview, { api, t, state, openCampaign, onChanged: refresh }) : null,
         state && tab === 'campaign' && campaignId
           ? h(CampaignPanel, {
             api, t, campaignId,
@@ -1841,6 +1939,13 @@ window.__ModuleLoader__.load({
 .dm-account-main{display:flex;flex-direction:column;gap:3px;min-width:0}
 .dm-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .dm-chip{background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;padding:3px 10px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dm-checks{display:flex;flex-direction:column;gap:6px;margin:10px 0}
+.dm-check{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
+.dm-check strong{font-size:13px}
+.dm-chip-btn{cursor:pointer;font:inherit;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.dm-chip-btn:hover{background:var(--dsw-alias-bg-layer-1);border-color:var(--dsw-alias-border-l2)}
+.dm-chip-btn.is-read{opacity:.75}
+.dm-attachment-reads{display:flex;flex-direction:column;gap:8px;margin:8px 0}
 .dm-handoff{align-self:flex-start;margin:2px 0 4px;font-weight:600}
 .dm-handoff.is-cc{background:rgba(64,128,255,.12);border-color:rgba(64,128,255,.35);color:var(--dsw-alias-label-primary)}
 .dm-handoff.is-material{background:rgba(240,160,40,.14);border-color:rgba(240,160,40,.38);color:var(--dsw-alias-label-primary)}

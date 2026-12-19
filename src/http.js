@@ -111,8 +111,9 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
       if (method === 'GET' || method === 'HEAD') {
         if (route !== 'state') return sendError(res, 404, 'NOT_FOUND', 'Unknown Dotmail API method')
         if (!engine.accountsInfo) return sendError(res, 503, 'DOTMAIL_UNAVAILABLE', 'Dotmail service is not ready')
-        const [infos, campaigns, replies] = await Promise.all([
+        const [infos, campaigns, replies, doctor] = await Promise.all([
           engine.accountsInfo(), engine.listCampaigns(), engine.listReplyJobs({ limit: 50 }),
+          typeof engine.doctor === 'function' ? engine.doctor() : Promise.resolve(null),
         ])
         const accounts = infos.map(info => ({
           ...accountView(info, engine.accountDefinition?.(info.id), configured),
@@ -135,7 +136,7 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         const messages = typeof engine.listMessages === 'function' ? engine.listMessages({ limit: 30 }) : []
         const inboxCheckedAt = engine.inboxCheckedAt?.() ?? null
         const blocked = typeof engine.listSuppressed === 'function' ? engine.listSuppressed() : []
-        const data = { accounts, campaigns, replies, counts, rules, tasks, messages, blocked, settings, assistants, assistant, inboxCheckedAt, serverNow: new Date().toISOString() }
+        const data = { accounts, campaigns, replies, counts, rules, tasks, messages, blocked, settings, assistants, assistant, inboxCheckedAt, doctor, serverNow: new Date().toISOString() }
         return sendOk(res, data)
       }
       const body = await readJson(req, route === 'attachments/upload' ? UPLOAD_BODY_LIMIT : BODY_LIMIT)
@@ -180,6 +181,11 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (body.role !== 'assistant' && body.role !== 'personal') fail('INVALID_INPUT', 'role must be assistant or personal')
         return sendOk(res, await engine.setAccountRole(body.accountId, body.role))
       }
+      if (route === 'selftest') {
+        if (typeof engine.sendSelfTest !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Self-test is not available')
+        const accountId = body.accountId === undefined ? undefined : String(body.accountId)
+        return sendOk(res, await engine.sendSelfTest({ accountId }))
+      }
       if (route === 'accounts/pause') {
         if (typeof engine.setAccountPaused !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Mailbox pause is not available')
         if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId is required')
@@ -191,7 +197,7 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (body.accountId !== undefined && typeof engine.updateAssistantSettings === 'function') {
           if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId must be a mailbox id')
           const patch = {}
-          for (const key of ['name', 'selfIntro', 'replyMode', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure', 'draftFirst', 'trustedSenders']) {
+          for (const key of ['name', 'selfIntro', 'replyMode', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure', 'draftFirst', 'memory', 'trustedSenders']) {
             if (body[key] !== undefined) patch[key] = body[key]
           }
           return sendOk(res, await engine.updateAssistantSettings(body.accountId, patch))
@@ -231,6 +237,13 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (typeof engine.setTaskDraftOnly !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Draft-only mode is not available')
         if (typeof body.taskId !== 'string' || !body.taskId) fail('INVALID_INPUT', 'taskId is required')
         return sendOk(res, await engine.setTaskDraftOnly({ taskId: body.taskId, draftOnly: body.draftOnly !== false }))
+      }
+      if (route === 'tasks/attachment') {
+        if (typeof engine.readTaskAttachment !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Attachment reading is not available')
+        if (typeof body.taskId !== 'string' || !body.taskId) fail('INVALID_INPUT', 'taskId is required')
+        const index = body.index === undefined ? 0 : Number(body.index)
+        if (!Number.isInteger(index) || index < 0) fail('INVALID_INPUT', 'index must be a non-negative integer')
+        return sendOk(res, await engine.readTaskAttachment({ taskId: body.taskId, index }))
       }
       if (route === 'blocked/add') {
         if (typeof engine.suppress !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Blocking is not available')

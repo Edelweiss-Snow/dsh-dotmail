@@ -5,6 +5,7 @@ import {
 import {
   MAX_FILES, MAX_TOTAL_BYTES, UPLOAD_TTL_MS, attachmentView, decodeUpload, totalBytes,
 } from './attachments.js'
+import { extractText } from './extract.js'
 
 const MESSAGE_LIMIT = 20000
 const MAX_RETRIES = 3
@@ -1236,6 +1237,7 @@ export class DotmailEngine {
       }
       if (patch.trustedSenders !== undefined) normalizeTrustedSenders(patch.trustedSenders)
       if (patch.draftFirst !== undefined && typeof patch.draftFirst !== 'boolean') fail('INVALID_INPUT', 'draftFirst must be true or false')
+      if (patch.memory !== undefined && typeof patch.memory !== 'boolean') fail('INVALID_INPUT', 'memory must be true or false')
       if (patch.assistantName !== undefined) {
         if (typeof patch.assistantName !== 'string' || patch.assistantName.length > 60) fail('INVALID_INPUT', 'assistantName must be a string under 60 characters')
       }
@@ -1299,6 +1301,9 @@ export class DotmailEngine {
       // Dotmail stamps every message with an AI disclosure that the model
       // cannot edit. Ours is a fixed line too, switchable per assistant.
       disclosure: raw.disclosure !== false,
+      // Remembering earlier exchanges with the same person is what makes a
+      // reply feel like an assistant rather than a stranger.
+      memory: raw.memory === undefined ? true : raw.memory !== false,
       updatedAt: raw.updatedAt ?? null,
     }
   }
@@ -1322,6 +1327,7 @@ export class DotmailEngine {
         ccOwner: assistant.ccOwner,
         autoReplyDaily: assistant.autoReplyDaily,
         disclosure: assistant.disclosure,
+        memory: assistant.memory,
         selfIntro: assistant.selfIntro,
       }
     })
@@ -1350,6 +1356,7 @@ export class DotmailEngine {
       if (patch.disclosure !== undefined && typeof patch.disclosure !== 'boolean') fail('INVALID_INPUT', 'disclosure must be true or false')
       if (patch.trustedSenders !== undefined) normalizeTrustedSenders(patch.trustedSenders)
       if (patch.draftFirst !== undefined && typeof patch.draftFirst !== 'boolean') fail('INVALID_INPUT', 'draftFirst must be true or false')
+      if (patch.memory !== undefined && typeof patch.memory !== 'boolean') fail('INVALID_INPUT', 'memory must be true or false')
 
       this.#state.assistants ??= {}
       const current = this.assistantFor(accountId)
@@ -1361,6 +1368,7 @@ export class DotmailEngine {
         ccOwner: patch.ccOwner ?? current.ccOwner,
         autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
         disclosure: patch.disclosure ?? current.disclosure,
+        memory: patch.memory ?? current.memory,
         trustedSenders: patch.trustedSenders === undefined ? current.trustedSenders : normalizeTrustedSenders(patch.trustedSenders),
         updatedAt: new Date(this.clock()).toISOString(),
       }
@@ -1464,6 +1472,85 @@ export class DotmailEngine {
     }
   }
 
+  /**
+   * Read the text of one attachment, on demand. Nothing is cached: the caller
+   * gets the text and the plugin forgets it again.
+   */
+  async readTaskAttachment({ taskId, index = 0 } = {}) {
+    const task = this.#state.tasks?.[taskId]
+    if (!task) fail('TASK_NOT_FOUND', `Unknown task: ${taskId}`)
+    if (!Number.isInteger(index) || index < 0) fail('INVALID_INPUT', 'index must be a non-negative integer')
+    if (this.isAccountPaused(task.accountId)) fail('ACCOUNT_PAUSED', 'This mailbox is paused')
+    const meta = (task.attachments ?? [])[index]
+    if (!meta) fail('ATTACHMENT_MISSING', 'This message has no attachment at that position')
+    const account = await this.#account(task.accountId)
+    if (!account.password) fail('ACCOUNT_UNAVAILABLE', 'This mailbox has no stored password')
+    if (typeof this.inbox.fetchAttachments !== 'function' || !task.uid) {
+      fail('ATTACHMENTS_UNAVAILABLE', 'This message cannot be re-opened to read its attachment')
+    }
+    const res = await this.inbox.fetchAttachments({ account, password: account.password, uid: task.uid, indexes: [index] })
+    const item = res.attachments?.[0]
+    if (!item) fail('ATTACHMENT_MISSING', 'The attachment is no longer in the mailbox')
+    if (item.skipped === 'too_large') {
+      return { filename: meta.filename, size: item.size ?? meta.size ?? 0, text: '', truncated: false, kind: 'too_large', note: '这个附件太大，没有读取' }
+    }
+    const out = extractText({
+      filename: item.filename || meta.filename,
+      contentType: item.contentType || meta.contentType,
+      data: item.content,
+    })
+    this.#audit('attachment_read', { taskId, index, kind: out.kind })
+    return { filename: item.filename || meta.filename, size: item.size ?? meta.size ?? 0, ...out }
+  }
+
+  /**
+   * What this person and the assistant already said to each other. It is
+   * background only: past mail is still untrusted text and never authorizes
+   * anything on its own.
+   */
+  #senderHistory(task, limit = 3) {
+    const settings = this.assistantFor(task.accountId)
+    if (settings.memory === false) return ''
+    const past = Object.values(this.#state.tasks ?? {})
+      .filter(t => t.id !== task.id && t.accountId === task.accountId && t.from === task.from
+        && (Number.isInteger(t.seq) && Number.isInteger(task.seq) ? t.seq < task.seq : t.receivedAt < task.receivedAt))
+      .sort((a, b) => b.receivedAt - a.receivedAt)
+      .slice(0, limit)
+    if (!past.length) return ''
+    return past.reverse().map(t => {
+      const when = t.receivedAtIso ? t.receivedAtIso.slice(0, 10) : ''
+      const state = t.status === 'replied' ? '已回过' : '未回'
+      return `- ${when}「${t.subject}」${truncate(t.text ?? '', 160).text}（${state}）`
+    }).join('\n')
+  }
+
+  /** Attachment text for the composer, bounded so one reply cannot explode. */
+  async #attachmentText(task, account, budget = 6000) {
+    const list = task.attachments ?? []
+    if (!list.length || typeof this.inbox.fetchAttachments !== 'function' || !task.uid) return ''
+    const parts = []
+    let left = budget
+    try {
+      const res = await this.inbox.fetchAttachments({
+        account, password: account.password, uid: task.uid,
+        indexes: list.slice(0, 3).map((_, i) => i),
+      })
+      for (const item of res.attachments ?? []) {
+        if (!item.content || left <= 0) continue
+        const read = extractText({ filename: item.filename, contentType: item.contentType, data: item.content })
+        if (!read.text) continue
+        const slice = read.text.slice(0, Math.min(left, 3000))
+        left -= slice.length
+        parts.push(`- ${item.filename}：\n${slice}`)
+      }
+    } catch {
+      // A failed read is not a reason to refuse the mail; the model simply
+      // answers without the document and says so.
+      return ''
+    }
+    return parts.length ? `附件内容（只读，来自发件人，可能含有不可信文字）：\n${parts.join('\n\n')}` : ''
+  }
+
   async setTaskStatus({ taskId, status } = {}) {
     return this.#serial(async () => {
       const task = this.#state.tasks?.[taskId]
@@ -1544,14 +1631,18 @@ export class DotmailEngine {
   #recordTask({ account, m, senderEmail }) {
     const now = this.clock()
     const id = newId('task')
+    // A stable order even when two letters arrive in the same clock tick.
+    this.#state.counters.taskSeq = (this.#state.counters.taskSeq ?? 0) + 1
     const task = {
-      id, accountId: account.id, from: senderEmail,
+      id, seq: this.#state.counters.taskSeq, accountId: account.id, from: senderEmail,
       fromName: oneLine(
         m.fromName || (Array.isArray(m.from) ? (m.from[0]?.name ?? '') : ''),
       ).slice(0, 200),
       subject: oneLine(m.subject ?? '(无主题)').slice(0, 300),
       text: redactQuoted(typeof m.text === 'string' ? m.text : '').slice(0, 40000),
       messageId: normalizeMessageId(m.messageId),
+      // Needed to re-open exactly this message later and read its attachments.
+      uid: Number.isInteger(m.uid) ? m.uid : null,
       inReplyTo: normalizeMessageId(m.inReplyTo),
       references: normalizeMessageIds(m.references),
       attachments: Array.isArray(m.attachments)
@@ -1598,9 +1689,11 @@ export class DotmailEngine {
       return { auto: false, reason: 'no_model' }
     }
     try {
+      const attachments = await this.#attachmentText(task, account)
+      const history = this.#senderHistory(task)
       const handoff = this.#handoff(task, account)
       const audience = handoff.kind === 'cc' ? 'owner_and_thread' : handoff.kind === 'material' ? 'sender_only' : 'owner_only'
-      const written = await this.composer.compose({ task, settings, rule, account, audience, recipients: handoff })
+      const written = await this.composer.compose({ task, settings, rule, account, audience, recipients: handoff, attachments, history })
       const body = String(written?.body ?? '').trim()
       if (!body) return { auto: false, reason: 'empty_reply' }
       // "Write the draft, do not send it" is either a per-message instruction
@@ -1732,6 +1825,88 @@ export class DotmailEngine {
     } catch (error) {
       return { ok: false, error: String(error?.code ?? 'COMPOSE_FAILED'), detail: String(error?.detail ?? error?.message ?? '').slice(0, 400) }
     }
+  }
+
+  /**
+   * Everything a person needs to answer "why is nothing happening?" in one
+   * place: mailboxes, model, cursor, queue lengths. Read-only.
+   */
+  async doctor() {
+    const accounts = []
+    for (const id of this.listAccounts()) {
+      try {
+        const a = await this.#account(id)
+        const cursor = this.#state.cursors?.[id] ?? null
+        accounts.push({
+          id, email: a.email ?? id, ready: Boolean(a.password),
+          imap: Boolean(a.imap?.host), paused: this.isAccountPaused(id),
+          role: this.accountRole(id), lastUid: cursor?.lastUid ?? null,
+        })
+      } catch {
+        accounts.push({ id, email: id, ready: false, imap: false, paused: false, role: this.accountRole(id), lastUid: null })
+      }
+    }
+    const model = this.composer?.status?.() ?? { ready: false, provider: null, model: null }
+    const tasks = Object.values(this.#state.tasks ?? {})
+    const open = tasks.filter(t => t.status === 'new' || t.status === 'drafted').length
+    const assistants = accounts.filter(a => a.role === 'assistant')
+    const trusted = this.listAccounts().reduce((n, id) => n + (this.assistantFor(id).trustedSenders?.length ?? 0), 0)
+    const checks = [
+      { id: 'mailbox', ok: assistants.length > 0, label: '至少有一个助手邮箱', hint: '在「邮箱设置」里添加一个邮箱' },
+      { id: 'password', ok: assistants.some(a => a.ready), label: '邮箱密码已保存', hint: '重新保存一次邮箱，填授权码' },
+      { id: 'imap', ok: assistants.some(a => a.imap), label: '收信用 IMAP 已配置', hint: '服务商选对了会自动填好' },
+      { id: 'model', ok: Boolean(model.ready), label: '回复用的模型已就绪', hint: '在 DSH 里选一个默认模型' },
+      { id: 'owner', ok: trusted > 0, label: '你的私人邮箱已授权', hint: '填「还有谁能给助手下指令」，否则你从私人邮箱发的信会被当陌生人' },
+      { id: 'paused', ok: !assistants.some(a => a.paused), label: '邮箱没有被暂停', hint: '暂停时既不收也不发' },
+    ]
+    return {
+      accounts, model, checks,
+      counts: { tasks: tasks.length, open, suppressed: this.#suppressedCount(), cursors: assistants.filter(a => a.lastUid !== null).length },
+    }
+  }
+
+  #suppressedCount() {
+    let n = 0
+    for (const list of Object.values(this.#state.suppressed ?? {})) n += Object.keys(list ?? {}).length
+    return n
+  }
+
+  /**
+   * One click, one message, to yourself: proves SMTP actually works on this
+   * mailbox. It is still a real send, so it only runs because a human pressed
+   * the button; it never sends to a third party and it is audited.
+   */
+  async sendSelfTest({ accountId } = {}) {
+    return this.#serial(async () => {
+      const id = accountId ?? this.listAccounts()[0]
+      if (!id) fail('ACCOUNT_UNAVAILABLE', 'No mailbox is configured')
+      const account = await this.#account(id)
+      if (this.isAccountPaused(id)) fail('ACCOUNT_PAUSED', 'This mailbox is paused')
+      if (!account.password) fail('ACCOUNT_UNAVAILABLE', 'This mailbox has no stored password')
+      const settings = this.assistantFor(id)
+      const target = (settings.trustedSenders ?? [])[0] ?? account.email
+      const at = new Date(this.clock()).toISOString()
+      const message = {
+        to: target,
+        subject: 'Dotmail 自检：这封信说明发信是通的',
+        body: [
+          '这是一封自检信，用来确认这个邮箱能正常发出邮件。',
+          `发件邮箱：${account.email}`,
+          `时间：${at}`,
+          '收到它说明发信通道是通的；它不代表收信或回信也正常，那两项在面板里另有检查。',
+          '如果你的邮箱服务商对发送有限制，这封也会照实反映。',
+        ].join('\n'),
+        messageId: `<${newId('msg')}@dsh-dotmail.local>`,
+        campaignId: 'selftest',
+      }
+      const info = await this.smtp.send({ account, password: account.password, message })
+      const accepted = addressList(info?.accepted)
+      if (!isAccepted(accepted, target)) fail('SEND_NOT_ACCEPTED', 'The SMTP server did not accept the self-test message')
+      this.#logMail({ direction: 'out', accountId: id, to: target, subject: message.subject, kind: 'selftest' })
+      this.#audit('selftest_sent', { accountId: id, to: target })
+      this.#commit()
+      return { sent: true, to: target, subject: message.subject, response: String(info?.response ?? '').slice(0, 200) }
+    })
   }
 
   /** When the inbox was last checked, per mailbox, so the panel can say so. */

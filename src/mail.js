@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer'
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
-import { oneLine } from './util.js'
+import { DotmailError, oneLine } from './util.js'
 
 /**
  * Actual network adapters are isolated here. No secret is logged, returned, or
@@ -111,6 +111,46 @@ function safeSmtpError(error, prefix) {
 }
 
 export class ImapInbox {
+  /**
+   * Read the attachments of one message on demand.
+   *
+   * Polling deliberately never loads attachment bytes, so a 20 MB file cannot
+   * exhaust the poll budget. This runs only when someone asks about that one
+   * message, and it refuses to pull more than `maxBytes` in total.
+   */
+  async fetchAttachments({ account, password, uid, indexes, maxBytes = 8 * 1024 * 1024 }) {
+    const client = await this.#connect(account, password)
+    try {
+      await client.mailboxOpen('INBOX', { readOnly: true })
+      let parsed = null
+      for await (const raw of client.fetch(String(uid), { source: true }, { uid: true })) {
+        if (raw.source) parsed = await simpleParser(raw.source, { skipHtmlToText: true, skipTextToHtml: true, maxHtmlLengthToParse: 1 })
+      }
+      if (!parsed) throw new DotmailError('ATTACHMENT_MISSING', 'That message is no longer in the mailbox')
+      const all = Array.isArray(parsed.attachments) ? parsed.attachments : []
+      const wanted = Array.isArray(indexes) && indexes.length ? indexes : all.map((_, i) => i)
+      const out = []
+      let budget = maxBytes
+      for (const index of wanted) {
+        const item = all[index]
+        if (!item) continue
+        const size = item.content?.length ?? 0
+        if (size > budget) {
+          out.push({ index, filename: item.filename ?? '', skipped: 'too_large', size })
+          continue
+        }
+        budget -= size
+        out.push({ index, filename: item.filename ?? '', contentType: item.contentType ?? '', size, content: item.content })
+      }
+      return { attachments: out, total: all.length }
+    } catch (error) {
+      if (error?.code === 'ATTACHMENT_MISSING') throw error
+      throw safeImapError(error, 'IMAP attachment read failed')
+    } finally {
+      try { await client.logout() } catch { /* connection may already be closed */ }
+    }
+  }
+
   /** Read-only IMAP authentication and INBOX availability check. Never marks messages read. */
   async verify({ account, password }) {
     const client = await this.#connect(account, password)
