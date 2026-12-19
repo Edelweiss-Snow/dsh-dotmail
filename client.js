@@ -27,6 +27,7 @@ window.__ModuleLoader__.load({
       dirIn: '收到',
       dirOut: '发出',
       confirmDeleteMail: '删除这条记录？已发出的邮件对方仍然收得到。',
+      deleteRecord: '删除',
       draftOnlyLabel: '这封只写草稿，不要自动发',
       draftFirstLabel: '新来信先写草稿，不直接发出',
       trustedLabel: '还有谁能给助手下指令',
@@ -275,6 +276,7 @@ window.__ModuleLoader__.load({
       recentEmpty: 'Nothing yet.',
       dirIn: 'In', dirOut: 'Out',
       confirmDeleteMail: 'Delete this record? Mail already sent still reaches the other side.',
+      deleteRecord: 'Delete',
       draftOnlyLabel: 'Draft only for this message — do not send automatically',
       assistantDraft: 'The assistant wrote this draft',
       useDraft: 'Use in the reply box',
@@ -1342,7 +1344,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'dm-muted' }, `${row.subject || t('noSubject')} · ${fmtTime(row.at)}`)),
               h('div', { className: 'dm-badges' },
                 h(Badge, { tone: row.direction === 'in' ? 'info' : 'good' }, row.direction === 'in' ? t('dirIn') : t('dirOut')),
-                h(Button, { kind: 'ghost', disabled: busy === row.id, onClick: () => remove(row) }, t('delete'))))))))
+                h(Button, { kind: 'ghost', disabled: busy === row.id, onClick: () => remove(row) }, t('deleteRecord'))))))))
     }
 
     function Inbox({ api, t, state, onError }) {
@@ -1714,7 +1716,7 @@ window.__ModuleLoader__.load({
     stylesheets: {
       'client.css': {
         text: () => `
-.dm-page{box-sizing:border-box;height:100%;overflow:auto;padding:28px clamp(20px,4vw,44px) 64px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:14px/1.55 ui-sans-serif,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.dm-page{box-sizing:border-box;height:100%;overflow:auto;padding:28px clamp(20px,4vw,44px) 64px;background-color:var(--dsw-alias-bg-base);background-image:linear-gradient(var(--dsw-alias-bg-base),var(--dsw-alias-bg-base));color:var(--dsw-alias-label-primary);font:14px/1.55 ui-sans-serif,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
 .dm-page>*{max-width:980px;margin-inline:auto}
 .dm-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:18px}
 .dm-h1{font-size:22px;line-height:1.3;margin:0 0 4px;font-weight:650;letter-spacing:.2px}
@@ -1728,7 +1730,7 @@ window.__ModuleLoader__.load({
 .dm-tab:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dm-tab.is-active{color:var(--dsw-alias-brand-primary);border-bottom-color:var(--dsw-alias-brand-primary);font-weight:600}
 .dm-stack{display:flex;flex-direction:column;gap:16px}
-.dm-card{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:14px;padding:18px}
+.dm-card{background-color:var(--dsw-alias-bg-layer-1);background-image:linear-gradient(var(--dsw-alias-bg-layer-1),var(--dsw-alias-bg-layer-1)),linear-gradient(var(--dsw-alias-bg-layer-1),var(--dsw-alias-bg-layer-1));backdrop-filter:blur(16px) saturate(1.05);border:1px solid var(--dsw-alias-border-l1);border-radius:14px;padding:18px}
 .dm-card-focus{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
 .dm-card-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
 .dm-card-head h3{font-size:14px;margin:0;font-weight:650}
@@ -1764,7 +1766,7 @@ window.__ModuleLoader__.load({
 .dm-note-x{background:transparent;border:0;font-size:16px;line-height:1;cursor:pointer;color:inherit}
 .dm-empty{color:var(--dsw-alias-label-secondary);padding:22px;text-align:center;border:1px dashed var(--dsw-alias-border-l2);border-radius:12px}
 .dm-list{display:flex;flex-direction:column;gap:6px}
-.dm-list-row{appearance:none;font:inherit;text-align:left;display:flex;justify-content:space-between;gap:12px;align-items:center;padding:11px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:inherit;cursor:pointer;width:100%}
+.dm-list-row{appearance:none;font:inherit;text-align:left;display:flex;justify-content:space-between;gap:12px;align-items:center;padding:11px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background-color:var(--dsw-alias-bg-layer-2);background-image:linear-gradient(var(--dsw-alias-bg-layer-2),var(--dsw-alias-bg-layer-2));color:inherit;cursor:default;width:100%}
 .dm-list-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dm-list-main{display:flex;flex-direction:column;gap:2px;min-width:0}
 .dm-list-main strong{font-weight:600;font-size:13.5px}

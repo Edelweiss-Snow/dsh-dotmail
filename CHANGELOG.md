@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.10 — 2026-12-19
+
+The panel stops looking veiled, and one wrong label goes away.
+
+- The recent list's button said 「删除账号」 because it reused the account-deletion string; it now says 「删除」 and only removes the record.
+- Surfaces were translucent on glass/video themes: the wallpaper glow came through the page, the cards and every row, which read as a grey mask over the list. The page and cards now stack their surface tint, cards blur what is behind them, and rows sit on a solid tint with a normal cursor.
+- Tests: 72 pass.
+
 ## 0.3.9 — 2026-12-19
 
 A trusted address answering a thread is an instruction, not an outreach reply.
