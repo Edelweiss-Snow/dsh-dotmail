@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5 — 2026-12-19
+
+- **The compose screen now looks like an email client instead of a stack of form fields.** Sender, recipients and subject sit in an envelope block with hairline separators, the body is a plain writing area, and attachments/preview/approval options follow underneath.
+- Fixed the duplicated "收件人" heading, the placeholder text that read like already-filled content, and the variable buttons that appeared twice.
+- Placeholders are now clearly hints (and the body has none), the recipient hint no longer repeats under the field, and the preview collapses so it does not dominate the page.
+
 ## 0.2.4 — 2026-12-19
 
 - **Attachments.** The compose screen can now attach up to 5 files (10 MB each, 20 MB per send). Files are stored content-addressed by SHA-256 next to the local state, and the approval digest binds each file's name, size and hash. Immediately before the SMTP handoff the engine re-hashes every blob: if the bytes changed or the file is gone, the message is marked failed and **nothing is sent**.

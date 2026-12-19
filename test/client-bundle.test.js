@@ -294,10 +294,9 @@ test('compose defaults to per-message approval so a new send never starts in bat
       element.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
     })
   }
-  const textareas = [...document.querySelectorAll('textarea')]
   await setValue(document.querySelector('input[placeholder="subjectPh"]'), '周末有空吗')
-  await setValue(textareas[0], '你好 {{name}}，周末有空吗？')
-  await setValue(textareas[1], 'alice@example.test, Alice')
+  await setValue(document.querySelector('textarea.dm-body'), '你好 {{name}}，周末有空吗？')
+  await setValue(document.querySelector('textarea.dm-env-to'), 'alice@example.test, Alice')
 
   const submit = [...document.querySelectorAll('button')].find(b => b.textContent === 'createDrafts')
   assert.ok(submit, 'the create button exists')
