@@ -87,6 +87,8 @@ export function defineDotmailTools(engine) {
       campaignId: { ...CAMPAIGN_PROP, required: true }, recipient: { type: 'string', required: true, description: 'The matched reply sender. Fixed linkage; you cannot choose another address.' },
       subject: { type: 'string', description: 'Optional reply subject.' }, body: { type: 'string', required: true, description: 'Plain text of your proposed reply.' },
     }, engine.proposeReply.bind(engine))),
+    wrap(tool('dotmail_test_model', 'Check that the assistant can actually write a reply with the current default model: one model call, no mail sent, nothing stored. Use it when an automatic reply fails so the real error is visible. ' + NO_SEND_NOTE, {},
+      async () => engine.testComposer())),
     wrap(tool('dotmail_list_messages', 'List the recent received and sent messages (id, direction, peer, subject, time). Deleting one record only removes the local record; sent mail cannot be recalled. ' + NO_SEND_NOTE, {
       accountId: ACCOUNT_PROP, limit: { type: 'integer', description: '1-200, default 50.' },
     }, async args => engine.listMessages(args))),

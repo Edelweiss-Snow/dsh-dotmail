@@ -104,8 +104,6 @@ export function createComposer({ llm, selection, logger } = {}) {
           system: buildSystemPrompt({ settings, account }),
           messages: [{ role: 'user', content: buildUserPrompt({ task, rule }) }],
           maxTokens: 1200,
-          temperature: 0.4,
-          purpose: 'dotmail-reply',
           signal: controller.signal,
         })
         for await (const chunk of stream) {
@@ -117,8 +115,11 @@ export function createComposer({ llm, selection, logger } = {}) {
           }
         }
       } catch (error) {
-        logger?.(`[dotmail] compose failed: ${oneLine(error?.message ?? error)}`)
-        throw error?.code ? error : failure(error)
+        const detail = oneLine(error?.message ?? error).slice(0, 500)
+        logger?.(`[dotmail] compose failed: ${detail}`)
+        const wrapped = error?.code ? error : failure(error)
+        wrapped.detail = detail
+        throw wrapped
       } finally {
         clearTimeout(timer)
       }

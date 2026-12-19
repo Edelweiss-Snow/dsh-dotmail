@@ -1496,7 +1496,8 @@ export class DotmailEngine {
       return { auto: true, rule, body, subject: rule?.replySubject || null }
     } catch (error) {
       const code = String(error?.code ?? 'COMPOSE_FAILED')
-      this.#audit('auto_reply_compose_failed', { taskId: task.id, code })
+      const detail = String(error?.detail ?? error?.message ?? '').slice(0, 400)
+      this.#audit('auto_reply_compose_failed', { taskId: task.id, code, detail })
       return { auto: false, reason: 'compose_failed', code }
     }
   }
@@ -1599,6 +1600,23 @@ export class DotmailEngine {
   /** True once any mailbox has an IMAP cursor; a fresh install has none. */
   hasCursor() {
     return Object.values(this.#state.cursors ?? {}).some(cursor => cursor && cursor.uidValidity)
+  }
+
+  /** Try one model call without sending anything, so failures are visible. */
+  async testComposer() {
+    if (!this.composer) return { ok: false, error: 'NO_MODEL', detail: 'No model is configured for replies' }
+    const accountId = this.listAccounts()[0]
+    if (!accountId) return { ok: false, error: 'ACCOUNT_UNAVAILABLE', detail: 'No mailbox is configured' }
+    try {
+      const account = await this.#account(accountId)
+      const written = await this.composer.compose({
+        task: { id: 'model-test', from: 'someone@example.test', fromName: '测试', subject: '测试一下', text: '这是一封测试邮件，请回一句收到。', attachments: [] },
+        settings: this.assistantFor(accountId), rule: null, account,
+      })
+      return { ok: true, body: written.body }
+    } catch (error) {
+      return { ok: false, error: String(error?.code ?? 'COMPOSE_FAILED'), detail: String(error?.detail ?? error?.message ?? '').slice(0, 400) }
+    }
   }
 
   /** When the inbox was last checked, per mailbox, so the panel can say so. */

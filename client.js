@@ -1729,7 +1729,8 @@ window.__ModuleLoader__.load({
 .dm-tab{appearance:none;background:transparent;border:0;border-bottom:2px solid transparent;color:var(--dsw-alias-label-secondary);padding:9px 12px;font:inherit;font-size:13.5px;cursor:pointer;border-radius:8px 8px 0 0}
 .dm-tab:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dm-tab.is-active{color:var(--dsw-alias-brand-primary);border-bottom-color:var(--dsw-alias-brand-primary);font-weight:600}
-.dm-stack{display:flex;flex-direction:column;gap:16px}
+.dm-page,.dm-page *,.dm-page *::before,.dm-page *::after{box-sizing:border-box}
+.dm-stack{display:flex;flex-direction:column;gap:16px;min-width:0}
 .dm-card{background-color:var(--dsw-alias-bg-layer-1);background-image:linear-gradient(var(--dsw-alias-bg-layer-1),var(--dsw-alias-bg-layer-1)),linear-gradient(var(--dsw-alias-bg-layer-1),var(--dsw-alias-bg-layer-1));backdrop-filter:blur(16px) saturate(1.05);border:1px solid var(--dsw-alias-border-l1);border-radius:14px;padding:18px}
 .dm-card-focus{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
 .dm-card-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}

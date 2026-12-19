@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.11 — 2026-12-19
+
+The first real automatic reply failed, and the panel leaked its cards.
+
+- **Model call fixed**: the request passed `purpose` and `temperature`, which the model adapter rejects; both are gone and the reply now goes through. A failure is recorded with its real message, not just a code.
+- **`dotmail_test_model`**: one model call, nothing sent, so 「why did no reply go out」 is answerable in seconds.
+- **Layout**: the page had no `box-sizing`, so a card's 18px padding pushed it past the 980px column and the list looked like it spilled out of its container. Everything inside the panel is border-box now.
+- Tests: 72 pass.
+
 ## 0.3.10 — 2026-12-19
 
 The panel stops looking veiled, and one wrong label goes away.
