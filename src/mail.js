@@ -147,8 +147,19 @@ export class ImapInbox {
       // stringifying an object that contains a BigInt (which throws).
       if (mailbox.uidValidity === undefined || mailbox.uidValidity === null) throw new Error('IMAP mailbox did not report UIDVALIDITY')
       const uidValidity = String(mailbox.uidValidity)
-      const uidNext = Number(mailbox.uidNext ?? 0)
-      if (!Number.isSafeInteger(uidNext) || !uidValidity) throw new Error('IMAP mailbox did not report UIDVALIDITY/UIDNEXT')
+      if (!uidValidity) throw new Error('IMAP mailbox did not report UIDVALIDITY')
+      // Some servers (163 among them) omit UIDNEXT from the SELECT response.
+      // Treating a missing value as 0 made every pass conclude "nothing new",
+      // so no mail was ever read. Derive the next UID from the highest UID in
+      // the mailbox instead of trusting a field the server may not send.
+      let uidNext = Number(mailbox.uidNext)
+      if (!Number.isSafeInteger(uidNext) || uidNext <= 0) {
+        let highest = 0
+        for await (const probe of client.fetch('*', { uid: true }, { uid: true })) {
+          if (Number.isSafeInteger(probe.uid)) highest = Math.max(highest, probe.uid)
+        }
+        uidNext = highest + 1
+      }
       if (afterUid === null || afterUid.uidValidity !== uidValidity) {
         return { uidValidity, lastUid: Math.max(0, uidNext - 1), messages: [], baseline: true, reset: afterUid !== null }
       }

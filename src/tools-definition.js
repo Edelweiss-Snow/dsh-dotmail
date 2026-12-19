@@ -87,6 +87,12 @@ export function defineDotmailTools(engine) {
       campaignId: { ...CAMPAIGN_PROP, required: true }, recipient: { type: 'string', required: true, description: 'The matched reply sender. Fixed linkage; you cannot choose another address.' },
       subject: { type: 'string', description: 'Optional reply subject.' }, body: { type: 'string', required: true, description: 'Plain text of your proposed reply.' },
     }, engine.proposeReply.bind(engine))),
+    wrap(tool('dotmail_list_messages', 'List the recent received and sent messages (id, direction, peer, subject, time). Deleting one record only removes the local record; sent mail cannot be recalled. ' + NO_SEND_NOTE, {
+      accountId: ACCOUNT_PROP, limit: { type: 'integer', description: '1-200, default 50.' },
+    }, async args => engine.listMessages(args))),
+    wrap(tool('dotmail_delete_message', 'Delete one message record from the local recent-messages list. This never recalls an email already sent to someone. ' + NO_SEND_NOTE, {
+      id: { type: 'string', required: true, description: 'Message id from dotmail_list_messages (task:… for received, mail_… for sent).' },
+    }, async args => engine.deleteMessage(args))),
     wrap(tool('dotmail_audit', 'Read the local audit trail of approvals, attempts, outcomes and reply events, newest last. Contains no message bodies or credentials. ' + NO_SEND_NOTE, {
       campaignId: CAMPAIGN_PROP, limit: { type: 'integer', description: '1-200 entries; default 30.' },
     }, engine.auditLog.bind(engine))),

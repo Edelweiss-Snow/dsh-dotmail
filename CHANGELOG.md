@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.7 — 2026-12-19
+
+**The inbox never received anything on a server that omits UIDNEXT.**
+
+- 163's IMAP does not return `UIDNEXT` in the SELECT response. The code read it as `0` and concluded "nothing new" on every pass, so the panel reported 0 new messages while the inbox held mail. The next UID is now derived from the highest UID in the mailbox (verified against the live account: the server reports 6 messages, UIDs 1540320185–1540320190).
+- Adds `dotmail_list_messages` and `dotmail_delete_message` so the assistant can inspect and clean up the recent list.
+- Tests: 71 pass.
+
 ## 0.3.6 — 2026-12-19
 
 The mailbox feels less like a button you must press.
