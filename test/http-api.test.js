@@ -1,0 +1,162 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createDotmailHttpHandler, trustedRequest } from '../src/http.js'
+
+function fakeRes() {
+  const res = {
+    statusCode: 0, headers: {}, body: '', writableEnded: false, headersSent: false,
+    setHeader(k, v) { this.headers[k.toLowerCase()] = v },
+    end(body) { this.body = body ?? ''; this.writableEnded = true; this.headersSent = true },
+  }
+  return res
+}
+
+function fakeReq({ method = 'GET', url = '/api/dotmail/state', headers = {}, body } = {}) {
+  const baseHeaders = { host: '127.0.0.1:57901', ...headers }
+  const req = {
+    method, url, headers: baseHeaders,
+    async *[Symbol.asyncIterator]() {
+      if (body !== undefined) yield Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))
+    },
+  }
+  return req
+}
+
+function fakeEngine(overrides = {}) {
+  const calls = []
+  const engine = {
+    calls,
+    accountsInfo: async () => [{ id: 'work', email: 'me@example.test', name: 'Me', smtp: true, imap: true, ready: true }],
+    accountDefinition: () => undefined,
+    listCampaigns: async () => [{ id: 'cmp_1', name: 'C', status: 'needs_approval', pendingDrafts: 2, counts: { approved: 1, sent: 3 } }],
+    listReplyJobs: async () => [{ id: 'rpl_1', status: 'new', recipientEmail: 'a@example.test', subject: 'Re', receivedAt: Date.now() }],
+    getCampaign: async () => ({ id: 'cmp_1', messages: [] }),
+    buildApprovalTicket: async () => ({ campaignId: 'cmp_1', empty: false, digest: 'digest-1', count: 1, mode: 'batch', remainingDrafts: 0, preview: [{ to: 'a@example.test', subject: 's', body: 'b', kind: 'initial' }] }),
+    recordApproval: async (input) => { calls.push(['recordApproval', input]); return { approved: input.approved ? 1 : 0 } },
+    run: async () => { calls.push(['run']); return { sent: [], failed: [], retryScheduled: [], cancelled: [] } },
+    cancelCampaign: async () => { calls.push(['cancel']); return { status: 'cancelled' } },
+    createCampaign: async (input) => { calls.push(['createCampaign', input]); return { id: 'cmp_new' } },
+    addRecipients: async (input) => { calls.push(['addRecipients', input]); return { added: input.recipients, skipped: [] } },
+    syncInbox: async () => ({ accounts: [] }),
+    readReply: async ({ replyId }) => ({ id: replyId, text: 'hello' }),
+    proposeReply: async (input) => { calls.push(['proposeReply', input]); return { status: 'draft' } },
+    suppress: async () => ({ suppressed: true }),
+    verifyAccount: async () => ({ ok: true, checked: {} }),
+    saveUiAccount: async (normalized, password, saved) => { calls.push(['saveUiAccount', { normalized, password, saved }]); return { saved: true } },
+    deleteUiAccount: async () => ({ removed: true }),
+    ...overrides,
+  }
+  return engine
+}
+
+async function call(handler, opts) {
+  const res = fakeRes()
+  await handler(fakeReq(opts), res)
+  return { status: res.statusCode, headers: res.headers, json: JSON.parse(res.body || '{}') }
+}
+
+test('GET state returns account/campaign/reply summaries and never a password or credential reference', async () => {
+  const engine = fakeEngine()
+  const handler = createDotmailHttpHandler({ engine, configuredAccountIds: ['work'] })
+  const out = await call(handler, { headers: { 'sec-fetch-site': 'same-origin' } })
+  assert.equal(out.status, 200)
+  assert.equal(out.json.ok, true)
+  assert.equal(out.json.data.accounts[0].email, 'me@example.test')
+  assert.equal(out.json.data.counts.pendingDrafts, 2)
+  assert.equal(out.json.data.counts.awaitingSend, 1)
+  assert.equal(out.json.data.counts.newReplies, 1)
+  assert.match(out.headers['cache-control'], /no-store/)
+  assert.doesNotMatch(out.body ?? '', /passwordRef|password|DSH_DOTMAIL_/)
+})
+
+test('cross-site or non-JSON requests are rejected before any engine mutation', async () => {
+  const engine = fakeEngine()
+  const handler = createDotmailHttpHandler({ engine })
+  const cross = await call(handler, { method: 'POST', url: '/api/dotmail/campaigns/run', body: { campaignId: 'cmp_1' }, headers: { 'content-type': 'application/json', origin: 'https://evil.example' } })
+  assert.equal(cross.status, 403)
+  assert.equal(engine.calls.length, 0)
+  const formPost = await call(handler, { method: 'POST', url: '/api/dotmail/campaigns/run', body: 'campaignId=cmp_1', headers: { 'content-type': 'application/x-www-form-urlencoded' } })
+  assert.equal(formPost.status, 400)
+  assert.equal(formPost.json.error.code, 'UNSUPPORTED_MEDIA_TYPE')
+  assert.equal(engine.calls.length, 0)
+  const okOrigin = await call(handler, { method: 'POST', url: '/api/dotmail/campaigns/run', body: { campaignId: 'cmp_1' }, headers: { 'content-type': 'application/json', origin: 'http://127.0.0.1:57901' } })
+  assert.equal(okOrigin.status, 200)
+  assert.deepEqual(engine.calls.at(-1), ['run'])
+})
+
+test('approval requires a real manifest digest, and send/create only accept whitelisted fields', async () => {
+  const engine = fakeEngine()
+  const handler = createDotmailHttpHandler({ engine })
+  const stale = await call(handler, { method: 'POST', url: '/api/dotmail/campaigns/approve', body: { campaignId: 'cmp_1', digest: 'wrong', approved: true }, headers: { 'content-type': 'application/json' } })
+  assert.equal(stale.status, 200)
+  assert.equal(engine.calls[0][0], 'recordApproval')
+  const create = await call(handler, {
+    method: 'POST', url: '/api/dotmail/campaigns/create',
+    body: {
+      accountId: 'work', name: 'n', subject: 's', body: 'b',
+      recipients: [{ email: 'a@example.test', name: 'A', variables: { v: '1' } }],
+      policy: { approvalMode: 'per_message' },
+      // fields the UI must not be able to inject:
+      approvedFrom: 'ceo@evil.test', status: 'sent', passwordRef: 'x', messages: [{ status: 'approved' }],
+    },
+    headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(create.status, 200)
+  const createCall = engine.calls.find(c => c[0] === 'createCampaign')[1]
+  assert.deepEqual(Object.keys(createCall).sort(), ['accountId', 'body', 'name', 'policy', 'subject'])
+  const addCall = engine.calls.find(c => c[0] === 'addRecipients')[1]
+  assert.deepEqual(addCall.recipients.map(r => r.email), ['a@example.test'])
+  assert.equal(addCall.recipients[0].status, undefined)
+})
+
+test('failed recipient validation cancels the just-created campaign instead of leaving it live', async () => {
+  const engine = fakeEngine({
+    addRecipients: async () => { const e = new Error('No value supplied for template variable {{venue}}'); e.code = 'MISSING_VARIABLE'; throw e },
+  })
+  const handler = createDotmailHttpHandler({ engine })
+  const out = await call(handler, {
+    method: 'POST', url: '/api/dotmail/campaigns/create',
+    body: { accountId: 'work', name: 'n', subject: 'Hi {{venue}}', body: 'b', recipients: [{ email: 'a@example.test' }] },
+    headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(out.status, 400)
+  assert.equal(out.json.error.code, 'MISSING_VARIABLE')
+  assert.ok(engine.calls.some(c => c[0] === 'cancel'), 'orphan campaign was cancelled')
+})
+
+test('panel account save stores a password only via the engine boundary and refuses configured ids', async () => {
+  const engine = fakeEngine()
+  const handler = createDotmailHttpHandler({ engine, configuredAccountIds: ['work'] })
+  const conflict = await call(handler, {
+    method: 'POST', url: '/api/dotmail/accounts/save',
+    body: { id: 'work', email: 'me@example.test', password: 'secret', smtp: { host: 'smtp.example.test', port: 587, secure: false } },
+    headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(conflict.status, 409)
+  assert.equal(conflict.json.error.code, 'ACCOUNT_ID_CONFLICT')
+  const saved = await call(handler, {
+    method: 'POST', url: '/api/dotmail/accounts/save',
+    body: {
+      id: 'home', email: 'me@example.test', name: 'Me', password: 'app-password',
+      smtp: { host: 'smtp.example.test', port: 465, secure: true },
+      imap: { host: 'imap.example.test', port: 993, secure: true },
+    },
+    headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(saved.status, 200)
+  const save = engine.calls.find(c => c[0] === 'saveUiAccount')[1]
+  assert.equal(save.password, 'app-password')
+  assert.equal(save.saved, true)
+  assert.match(save.normalized.passwordRef, /^DSH_DOTMAIL_HOME_[0-9A-F]{8}$/)
+  assert.equal(save.normalized.smtp.host, 'smtp.example.test')
+  assert.doesNotMatch(JSON.stringify(saved.json), /app-password|passwordRef?/)
+})
+
+test('same-origin check rejects purpose-built CSRF shapes', () => {
+  assert.equal(trustedRequest({ headers: { host: '127.0.0.1:1', origin: 'http://127.0.0.1:1', 'sec-fetch-site': 'same-origin' } }), true)
+  assert.equal(trustedRequest({ headers: { host: '127.0.0.1:1', origin: 'http://127.0.0.1:1/', 'sec-fetch-site': 'same-origin' } }), true)
+  assert.equal(trustedRequest({ headers: { host: '127.0.0.1:1', origin: 'null' } }), false)
+  assert.equal(trustedRequest({ headers: { host: '127.0.0.1:1', origin: 'http://localhost:1' } }), false)
+  assert.equal(trustedRequest({ headers: { host: '127.0.0.1:1', 'sec-fetch-site': 'cross-site' } }), false)
+  assert.equal(trustedRequest({ headers: {} }), false)
+})

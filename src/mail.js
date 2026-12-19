@@ -44,6 +44,19 @@ function imapOptions(account) {
 }
 
 export class SmtpTransport {
+  /** Authentication-only SMTP check. Never sends a message and closes the transport. */
+  async verify({ account, password }) {
+    const transport = nodemailer.createTransport(smtpOptions({ ...account, _password: password }))
+    try {
+      await transport.verify()
+      return { ok: true }
+    } catch (error) {
+      throw safeSmtpError(error, 'SMTP verification failed')
+    } finally {
+      transport.close()
+    }
+  }
+
   async send({ account, password, message }) {
     const transport = nodemailer.createTransport(smtpOptions({ ...account, _password: password }))
     try {
@@ -68,22 +81,41 @@ export class SmtpTransport {
       }
     } catch (error) {
       // Do not pass the raw SMTP exchange or transport object back to the model.
-      const err = new Error(`SMTP send failed: ${oneLine(error.response ?? error.message).slice(0, 500)}`)
-      err.code = typeof error.code === 'string' ? error.code.slice(0, 80) : 'SMTP_ERROR'
-      // Nodemailer wraps data/envelope stage failures as EENVELOPE/EMESSAGE
-      // even when the peer actually returned a retryable 4xx (e.g. 451).
-      // Preserve the numeric SMTP reply so scheduling can classify 4xx vs 5xx.
-      if (Number.isInteger(error.responseCode) && error.responseCode >= 100 && error.responseCode <= 599) {
-        err.responseCode = error.responseCode
-      }
-      throw err
+      throw safeSmtpError(error, 'SMTP send failed')
     } finally {
       transport.close()
     }
   }
 }
 
+function safeSmtpError(error, prefix) {
+  let response = error?.response
+  if (typeof response !== 'string') {
+    try { response = JSON.stringify(response ?? '') } catch { response = '' }
+  }
+  const err = new Error(`${prefix}: ${oneLine(response || error?.message || 'SMTP error').slice(0, 500)}`)
+  err.code = typeof error?.code === 'string' ? error.code.slice(0, 80) : 'SMTP_ERROR'
+  // Nodemailer wraps data/envelope stage failures as EENVELOPE/EMESSAGE even
+  // when the peer returned a retryable 4xx (e.g. 451). Preserve the numeric
+  // reply so scheduling can classify 4xx vs 5xx.
+  if (Number.isInteger(error?.responseCode) && error.responseCode >= 100 && error.responseCode <= 599) err.responseCode = error.responseCode
+  return err
+}
+
 export class ImapInbox {
+  /** Read-only IMAP authentication and INBOX availability check. Never marks messages read. */
+  async verify({ account, password }) {
+    const client = await this.#connect(account, password)
+    try {
+      const mailbox = await client.mailboxOpen('INBOX', { readOnly: true })
+      return { ok: true, exists: mailbox.exists ?? 0 }
+    } catch (error) {
+      throw safeImapError(error, 'IMAP verification failed')
+    } finally {
+      try { await client.logout() } catch { /* connection may already be closed */ }
+    }
+  }
+
   async #connect(account, password) {
     const client = new ImapFlow(imapOptions({ ...account, _password: password }))
     client.on('error', () => { /* consumed by awaited commands; avoids unhandled transport errors */ })
@@ -164,11 +196,16 @@ export class ImapInbox {
       const lastUid = selected.length > 0 ? selected[selected.length - 1].uid : found.length > 0 ? found[0].uid : Math.max(afterUid.lastUid, uidNext - 1)
       return { uidValidity, lastUid, messages, baseline: false, reset: false, hasMore: found.length > selected.length }
     } catch (error) {
-      const err = new Error(`IMAP read failed: ${oneLine(error.responseText ?? error.message).slice(0, 500)}`)
-      err.code = typeof error.code === 'string' ? error.code.slice(0, 80) : 'IMAP_ERROR'
-      throw err
+      throw safeImapError(error, 'IMAP read failed')
     } finally {
       try { await client.logout() } catch { /* connection may already be closed */ }
     }
   }
+}
+
+function safeImapError(error, prefix) {
+  const raw = typeof error?.responseText === 'string' ? error.responseText : error?.message
+  const err = new Error(`${prefix}: ${oneLine(raw ?? 'IMAP error').slice(0, 500)}`)
+  err.code = typeof error?.code === 'string' ? error.code.slice(0, 80) : 'IMAP_ERROR'
+  return err
 }

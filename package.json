@@ -1,7 +1,7 @@
 {
   "name": "@edelweiss-snow/dsh-dotmail",
-  "version": "0.1.0",
-  "description": "An authorized outbound-email assistant for DeepSeek Harness: personalized drafts, explicit batch approval, paced SMTP delivery and reply handling.",
+  "version": "0.2.0",
+  "description": "An authorized outbound-email assistant for DeepSeek Harness with a built-in Dotmail panel: personalised drafts, human-approved batches, paced SMTP delivery and reply handling.",
   "license": "MIT",
   "author": "Edelweiss-Snow",
   "homepage": "https://github.com/Edelweiss-Snow/dsh-dotmail#readme",
@@ -27,12 +27,14 @@
   "icon": "./icon.svg",
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
+    "client.js",
     "src",
     "locale/*.json",
     "icon.svg",
@@ -45,6 +47,15 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-locale"
+      ]
     }
   },
   "engines": {
@@ -53,7 +64,7 @@
   },
   "scripts": {
     "test": "node --test --test-concurrency=1 test/*.test.js",
-    "check": "node --check index.js && node --check src/engine.js && node --check src/mail.js && node --check src/store.js && node --check src/tools-definition.js"
+    "check": "node --check index.js && node --check client.js && node --check src/engine.js && node --check src/mail.js && node --check src/store.js && node --check src/tools-definition.js && node --check src/http.js && node --check src/accounts.js"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.1",
@@ -70,6 +81,9 @@
   },
   "devDependencies": {
     "hoodiecrow-imap": "^3.3.1",
+    "jsdom": "^27.0.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "smtp-server": "^3.22.0"
   },
   "packageManager": "pnpm@10.20.0+sha512.cf9998222162dd85864d0a8102e7892e7ba4ceadebbf5a31f9c2fce48dfce317a9c53b9f6464d1ef9042cba2e02ae02a9f7c143a2b438cd93c91840f0192b9dd"

@@ -202,7 +202,83 @@ export class DotmailEngine {
     return out
   }
 
-  listAccounts() { return [...(this.accountsList ?? [])] }
+  /** Persist a new or edited account's normalized public definition via the injected UI account provider. */
+  async saveUiAccount(normalized, password, savePassword) {
+    if (!this.uiAccounts?.save) fail('UI_ACCOUNTS_UNAVAILABLE', 'The Dotmail panel account store is not configured')
+    return this.uiAccounts.save(normalized, password, savePassword)
+  }
+
+  /** Check the account's SMTP authentication and, when configured, read-only IMAP availability. Does not send mail. */
+  async verifyAccount({ accountId, channel = 'both' }) {
+    if (typeof accountId !== 'string' || !accountId) fail('INVALID_INPUT', 'accountId is required')
+    if (!['smtp', 'imap', 'both'].includes(channel)) fail('INVALID_INPUT', 'channel must be smtp, imap or both')
+    return this.#serial(async () => {
+      const account = await this.#account(accountId)
+      const checked = {}
+      if (channel !== 'imap') {
+        if (!this.smtp.verify) { checked.smtp = { ok: false, message: 'SMTP verification adapter is unavailable' } }
+        else { try { checked.smtp = await this.smtp.verify({ account, password: account.password }) } catch (error) { checked.smtp = { ok: false, error: error.code ?? 'SMTP_ERROR', message: String(error.message ?? error).slice(0, 500) } } }
+      }
+      if (channel !== 'smtp') {
+        if (!account.imap?.host) checked.imap = { ok: false, skipped: true, message: 'No IMAP mailbox configured; sending only.' }
+        else if (!this.inbox.verify) checked.imap = { ok: false, message: 'IMAP verification adapter is unavailable' }
+        else { try { checked.imap = await this.inbox.verify({ account, password: account.password }) } catch (error) { checked.imap = { ok: false, error: error.code ?? 'IMAP_ERROR', message: String(error.message ?? error).slice(0, 500) } } }
+      }
+      const requested = channel === 'both' ? [checked.smtp, checked.imap] : [checked[channel]]
+      const ok = requested.every(x => x?.ok === true || x?.skipped === true) && requested.some(x => x?.ok === true)
+      this.#audit('account_verified', { accountId, channel, ok })
+      this.#commit()
+      return { accountId, ok, checked }
+    })
+  }
+
+  /** Public account metadata for the editing form. Never returns the stored password. */
+  get accountsManager() { return this.uiAccounts }
+
+  async deleteUiAccount(id, removePassword) {
+    if (!this.uiAccounts?.delete) fail('UI_ACCOUNTS_UNAVAILABLE', 'The Dotmail panel account store is not configured')
+    return this.uiAccounts.delete(id, removePassword)
+  }
+
+  listAccounts() {
+    return [...new Set([...(this.accountsList ?? []), ...Object.keys(this.#state.uiAccounts ?? {})])]
+  }
+
+  #uiAccount(id) { return this.#state.uiAccounts?.[id] }
+
+  accountDefinition(id) {
+    const a = this.#uiAccount(id)
+    if (!a) return undefined
+    return {
+      id: a.id, email: a.email, name: a.name, login: a.login, passwordRef: a.passwordRef,
+      smtp: { ...a.smtp }, ...(a.imap ? { imap: { ...a.imap } } : {}), limits: { ...a.limits },
+    }
+  }
+
+  /** Add or replace an account configured from the authenticated Dotmail panel. No password is stored here; it only lives in the host credential store. */
+  async upsertUiAccount(raw) {
+    return this.#serial(async () => {
+      if (!raw || !raw.id) fail('INVALID_INPUT', 'An account definition with an id is required')
+      if (raw.password !== undefined || raw.smtp?.pass !== undefined) fail('INVALID_INPUT', 'Passwords cannot be stored in account state')
+      this.#state.uiAccounts[raw.id] = raw
+      delete this.#state.uiAccounts[raw.id].password
+      this.#audit('account_saved', { accountId: raw.id })
+      this.#commit()
+      return { id: raw.id }
+    })
+  }
+
+  async removeUiAccount(id) {
+    return this.#serial(async () => {
+      const campaign = Object.values(this.#state.campaigns).find(c => c.accountId === id &&
+        c.messages.some(m => ['draft', 'approved', 'retryable', 'sending', 'uncertain'].includes(m.status)))
+      if (campaign) fail('ACCOUNT_IN_USE', 'This account still has pending or uncertain mail. Resolve or cancel those campaigns before removing it.')
+      delete this.#state.uiAccounts[id]
+      this.#audit('account_removed', { accountId: id })
+      this.#commit()
+      return { removed: true, id }
+    })
+  }
 
   /** No network, no mutation: create a local draft campaign. */
   async createCampaign(input) {

@@ -11,10 +11,14 @@ const prompts = []
 const answers = []
 const approvalCalls = []
 const credentials = { resolve: async ref => ref === 'TEST_DOTMAIL_SECRET' ? { value: 'test-only-password' } : undefined }
+const routes = []
 const ctx = {
   tools: { register(tool) { registered.push(tool); return () => {} } },
   systemPrompt: { section(p) { prompts.push(p); return () => {} } },
   credentials,
+  // Cordis lifecycle hook used by the plugin for its HTTP route registration.
+  effect(fn, _label) { const off = typeof fn === 'function' ? fn() : undefined; return typeof off === 'function' ? off : () => {} },
+  webServer: { register(route) { routes.push(route); return () => {} } },
   userQuestions: { async ask(request) {
     approvalCalls.push(request)
     if (answers.length === 0) throw new Error('test: no queued human answer')
@@ -23,7 +27,7 @@ const ctx = {
 }
 
 function mount() {
-  registered.length = 0; prompts.length = 0; approvalCalls.length = 0
+  registered.length = 0; prompts.length = 0; approvalCalls.length = 0; routes.length = 0
   const directory = tempDir('dotmail-plugin-test')
   const config = Config({
     dataDir: directory, accounts: [{
@@ -39,7 +43,13 @@ function mount() {
 test('DSH plugin API: declaration, validated tool schemas and no SMTP/network during mount or approval', async () => {
   const { tools } = mount()
   assert.equal(name, 'dsh-dotmail')
-  assert.deepEqual(inject, ['tools', 'credentials', 'userQuestions', 'systemPrompt'])
+  assert.deepEqual(inject, ['tools', 'credentials', 'userQuestions', 'systemPrompt', 'webServer'])
+  // The Dotmail panel's API is mounted as an authenticated prefix route.
+  assert.equal(routes.length, 1)
+  assert.equal(routes[0].kind, 'prefix')
+  assert.equal(routes[0].path, '/api/dotmail')
+  assert.equal(routes[0].auth, 'required')
+  assert.equal(typeof routes[0].handler, 'function')
   assert.ok(tools.dotmail_create_campaign && tools.dotmail_request_approval && tools.dotmail_run)
   assert.equal(Object.keys(tools).filter(n => n === 'dotmail_request_approval').length, 1)
   for (const t of Object.values(tools)) {

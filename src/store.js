@@ -6,6 +6,7 @@ function freshState() {
   return {
     schemaVersion: 1,
     campaigns: {},
+    uiAccounts: {},
     replyJobs: {},
     inbound: {},
     sentIndex: {},

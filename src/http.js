@@ -1,0 +1,211 @@
+import { assertPassword, normalizeUiAccount } from './accounts.js'
+import { DotmailError, fail, oneLine } from './util.js'
+
+const API_PREFIX = '/api/dotmail'
+const BODY_LIMIT = 512 * 1024
+const MUTATING = new Set(['POST'])
+const SAFE_METHODS = new Set(['GET', 'HEAD'])
+
+function failForStatus(code, fallback) {
+  if (['CAMPAIGN_NOT_FOUND', 'REPLY_NOT_FOUND', 'ACCOUNT_NOT_FOUND', 'NO_REPLY'].includes(code)) return 404
+  if (code === 'ACCOUNT_IN_USE' || code === 'ACCOUNT_ID_CONFLICT' || code === 'APPROVAL_STALE') return 409
+  if (code === 'DOTMAIL_UNAVAILABLE' || code === 'CREDENTIAL_WRITE_FAILED') return 503
+  return fallback
+}
+
+function json(res, status, payload) {
+  if (res.headersSent || res.writableEnded) return
+  const body = JSON.stringify(payload)
+  res.statusCode = status
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  res.setHeader('Content-Length', Buffer.byteLength(body))
+  res.end(body)
+}
+
+function sendOk(res, data, status = 200) { json(res, status, { ok: true, data }) }
+function sendError(res, status, code, message) { json(res, status, { ok: false, error: { code, message: oneLine(message).slice(0, 700) } }) }
+
+/** Same-origin browser check. JSON content type makes simple cross-site form posts impossible, and explicit Origin still has to match this host. */
+export function trustedRequest(req) {
+  const host = req.headers?.host
+  if (typeof host !== 'string' || !host || host.length > 300) return false
+  const site = req.headers?.['sec-fetch-site']
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') return false
+  const origin = req.headers?.origin
+  if (origin === undefined) return true // non-browser local clients (still need DSH's live session); browsers send Origin on our JSON POST
+  try {
+    const u = new URL(origin)
+    return (u.protocol === 'http:' || u.protocol === 'https:') && u.host === host && u.pathname === '/'
+  } catch { return false }
+}
+
+async function readJson(req) {
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers?.['content-type'] ?? '')) fail('UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json')
+  const length = Number(req.headers?.['content-length'] ?? 0)
+  if (Number.isFinite(length) && length > BODY_LIMIT) fail('BODY_TOO_LARGE', 'Request body is too large')
+  const chunks = []
+  let total = 0
+  for await (const chunk of req) {
+    total += chunk.length
+    if (total > BODY_LIMIT) fail('BODY_TOO_LARGE', 'Request body is too large')
+    chunks.push(chunk)
+  }
+  if (total === 0) return {}
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) fail('INVALID_JSON', 'JSON body must be an object')
+    return parsed
+  } catch (e) {
+    if (e?.code === 'INVALID_JSON') throw e
+    fail('INVALID_JSON', 'Request body is not valid JSON')
+  }
+}
+
+function accountView(info, definition, configuredIds) {
+  const fromPanel = Boolean(definition)
+  return {
+    id: info.id,
+    email: info.email ?? definition?.email ?? '',
+    name: info.name ?? definition?.name ?? '',
+    source: fromPanel ? 'panel' : 'config',
+    ready: Boolean(info.ready),
+    smtp: info.smtp ?? Boolean(definition?.smtp?.host),
+    imap: info.imap ?? Boolean(definition?.imap?.host),
+    limits: info.limits ?? definition?.limits,
+    ...(fromPanel ? { account: definition } : {}),
+  }
+}
+
+/**
+ * Build the authenticated HTTP API consumed only by this bundle's Trusted UI
+ * bundle. Password fields are accepted only for the single account/save
+ * call; no route returns a password or a credential reference.
+ */
+export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) {
+  const configured = new Set(configuredAccountIds)
+  const stale = (message = 'Session state changed since this screen was loaded. Refresh and try again.') => new DotmailError('STALE_STATE', message)
+
+  return async function handleDotmail(req, res) {
+    const method = String(req.method ?? 'GET').toUpperCase()
+    let pathname
+    try { pathname = new URL(req.url ?? '/', 'http://dotmail.invalid').pathname } catch { return sendError(res, 400, 'BAD_URL', 'Malformed request') }
+    if (!pathname.startsWith(API_PREFIX)) return sendError(res, 404, 'NOT_FOUND', 'Not a Dotmail API path')
+    const route = pathname.slice(API_PREFIX.length).replace(/^\/+|\/+$/g, '')
+    if (!trustedRequest(req)) return sendError(res, 403, 'UNTRUSTED_REQUEST', 'Request origin is not this DSH host')
+    if (method === 'OPTIONS') { res.setHeader('Allow', 'GET, HEAD, POST'); return sendError(res, 405, 'METHOD_NOT_ALLOWED', 'Use same-origin JSON requests') }
+    if (!SAFE_METHODS.has(method) && !MUTATING.has(method)) { res.setHeader('Allow', 'GET, HEAD, POST'); return sendError(res, 405, 'METHOD_NOT_ALLOWED', 'Method not allowed') }
+    try {
+      if (method === 'GET' || method === 'HEAD') {
+        if (route !== 'state') return sendError(res, 404, 'NOT_FOUND', 'Unknown Dotmail API method')
+        if (!engine.accountsInfo) return sendError(res, 503, 'DOTMAIL_UNAVAILABLE', 'Dotmail service is not ready')
+        const [infos, campaigns, replies] = await Promise.all([
+          engine.accountsInfo(), engine.listCampaigns(), engine.listReplyJobs({ limit: 50 }),
+        ])
+        const accounts = infos.map(info => accountView(info, engine.accountDefinition?.(info.id), configured))
+        // accountsInfo returns infos in stable engine order. Metadata stays out
+        // of the browser; only normalized non-secret definitions are included.
+        const counts = {
+          pendingDrafts: campaigns.reduce((sum, c) => sum + (c.pendingDrafts ?? 0), 0),
+          awaitingSend: campaigns.reduce((sum, c) => sum + (c.counts?.approved ?? 0) + (c.counts?.retryable ?? 0), 0),
+          accepted: campaigns.reduce((sum, c) => sum + (c.counts?.sent ?? 0), 0),
+          newReplies: replies.filter(r => r.status === 'new').length,
+          draftedReplies: replies.filter(r => r.status === 'drafted').length,
+        }
+        const data = { accounts, campaigns, replies, counts, serverNow: new Date().toISOString() }
+        return sendOk(res, data)
+      }
+      const body = await readJson(req)
+      if (route === 'accounts/save') {
+        const id = body.id === undefined || body.id === null || body.id === '' ? undefined : body.id
+        if (id !== undefined && typeof id !== 'string') fail('BAD_ACCOUNT_CONFIG', 'Account id must be a string')
+        const prev = id === undefined ? undefined : engine.accountDefinition?.(id.toLowerCase())
+        if (id !== undefined && configured.has(id.toLowerCase())) fail('ACCOUNT_ID_CONFLICT', 'This account id belongs to a configured mailbox. Choose another id, or edit its plugin config.')
+        let normalized
+        if (prev) normalized = normalizeUiAccount({ ...prev, ...body, id: prev.id, passwordRef: prev.passwordRef, limits: { ...prev.limits, ...(body.limits ?? {}) } })
+        else normalized = normalizeUiAccount({ ...body, id: id ?? `mail-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, passwordRef: undefined })
+        const changesPassword = body.password !== undefined && body.password !== null && body.password !== ''
+        assertPassword(body.password, !prev)
+        if (typeof engine.saveUiAccount !== 'function') fail('UI_ACCOUNTS_UNAVAILABLE', 'UI account storage is not mounted')
+        const saved = await engine.saveUiAccount(normalized, changesPassword ? body.password : undefined, changesPassword)
+        return sendOk(res, { id: normalized.id, email: normalized.email, saved: saved?.saved ?? true })
+      }
+      if (route === 'accounts/test') {
+        const accountId = body.accountId
+        if (typeof accountId !== 'string' || !accountId) fail('INVALID_INPUT', 'accountId is required')
+        const result = await engine.verifyAccount({ accountId, channel: body.channel })
+        return sendOk(res, result)
+      }
+      if (route === 'accounts/delete') {
+        if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId is required')
+        if (configured.has(body.accountId)) fail('ACCOUNT_MANAGED_BY_CONFIG', 'A configured account can only be removed from plugin configuration, not from this panel.')
+        const result = await engine.deleteUiAccount(body.accountId, true)
+        return sendOk(res, result)
+      }
+      if (route === 'campaigns/create') {
+        if (!Array.isArray(body.recipients) || body.recipients.length === 0) fail('INVALID_INPUT', 'At least one recipient is required')
+        // Only whitelisted fields reach the engine; UI metadata is ignored.
+        const input = { accountId: body.accountId, name: body.name, subject: body.subject, body: body.body }
+        if (body.policy !== undefined) input.policy = body.policy
+        const campaign = await engine.createCampaign(input)
+        try {
+          const added = await engine.addRecipients({ campaignId: campaign.id, recipients: body.recipients })
+          return sendOk(res, { campaignId: campaign.id, ...added })
+        } catch (error) {
+          // A failed recipient list (missing template variable etc.) must not
+          // leave an orphan live campaign. The cancelled draft is kept for audit.
+          try { await engine.cancelCampaign({ campaignId: campaign.id }) } catch { /* original validation error is the useful one */ }
+          throw error
+        }
+      }
+      if (route === 'campaigns/detail' || route === 'campaigns/ticket') {
+        if (typeof body.campaignId !== 'string' || !body.campaignId) fail('INVALID_INPUT', 'campaignId is required')
+        if (route === 'campaigns/ticket') return sendOk(res, await engine.buildApprovalTicket({ campaignId: body.campaignId }))
+        const campaign = await engine.getCampaign({ campaignId: body.campaignId, includeMessages: true })
+        const ticket = await engine.buildApprovalTicket({ campaignId: body.campaignId })
+        const replies = await engine.listReplyJobs({ campaignId: body.campaignId, limit: 50 })
+        return sendOk(res, { campaign, ticket, replies })
+      }
+      if (route === 'campaigns/approve') {
+        if (typeof body.campaignId !== 'string' || typeof body.digest !== 'string' || typeof body.approved !== 'boolean') fail('INVALID_INPUT', 'campaignId, digest and approved(boolean) are required')
+        const out = await engine.recordApproval({ campaignId: body.campaignId, digest: body.digest, approved: body.approved, approver: 'human-dotmail-ui' })
+        return sendOk(res, out)
+      }
+      if (route === 'campaigns/run') {
+        if (typeof body.campaignId !== 'string' || !body.campaignId) fail('INVALID_INPUT', 'campaignId is required')
+        const out = await engine.run({ campaignId: body.campaignId })
+        return sendOk(res, out)
+      }
+      if (route === 'campaigns/cancel') {
+        if (typeof body.campaignId !== 'string' || !body.campaignId) fail('INVALID_INPUT', 'campaignId is required')
+        return sendOk(res, await engine.cancelCampaign({ campaignId: body.campaignId }))
+      }
+      if (route === 'campaigns/suppress') {
+        if (typeof body.accountId !== 'string' || typeof body.email !== 'string') fail('INVALID_INPUT', 'accountId and email are required')
+        return sendOk(res, await engine.suppress({ accountId: body.accountId, email: body.email, reason: body.reason ?? 'manual-ui' }))
+      }
+      if (route === 'inbox/sync') {
+        if (body.accountId !== undefined && typeof body.accountId !== 'string') fail('INVALID_INPUT', 'accountId must be a string')
+        return sendOk(res, body.accountId ? await engine.syncInbox({ accountId: body.accountId }) : await engine.syncInbox({}))
+      }
+      if (route === 'replies/read') {
+        if (typeof body.replyId !== 'string' || !body.replyId) fail('INVALID_INPUT', 'replyId is required')
+        const maxChars = Number.isInteger(body.maxChars) ? body.maxChars : 20000
+        return sendOk(res, await engine.readReply({ replyId: body.replyId, maxChars }))
+      }
+      if (route === 'replies/propose') {
+        if (typeof body.campaignId !== 'string' || typeof body.recipient !== 'string' || typeof body.body !== 'string') fail('INVALID_INPUT', 'campaignId, recipient and body are required')
+        if (body.subject !== undefined && typeof body.subject !== 'string') fail('INVALID_INPUT', 'subject must be a string')
+        return sendOk(res, await engine.proposeReply({ campaignId: body.campaignId, recipient: body.recipient, body: body.body, ...(body.subject === undefined ? {} : { subject: body.subject }) }))
+      }
+      return sendError(res, 404, 'NOT_FOUND', 'Unknown Dotmail API method')
+    } catch (error) {
+      const code = typeof error?.code === 'string' ? error.code : 'DOTMAIL_ERROR'
+      const message = error instanceof DotmailError || error?.code ? error.message : 'Dotmail request failed'
+      const status = failForStatus(code, ['INVALID_INPUT', 'BAD_ACCOUNT_CONFIG', 'INVALID_JSON', 'BODY_TOO_LARGE', 'INVALID_PASSWORD', 'PASSWORD_REQUIRED', 'UNSUPPORTED_MEDIA_TYPE', 'INVALID_RECIPIENT', 'MISSING_VARIABLE', 'INVALID_POLICY', 'EMPTY_RENDER', 'RENDER_TOO_LONG', 'INVALID_APPROVAL'].includes(code) ? 400 : 500)
+      return sendError(res, status, code, message ?? 'Dotmail request failed')
+    }
+  }
+}

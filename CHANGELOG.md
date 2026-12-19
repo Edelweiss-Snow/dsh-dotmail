@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 — 2026-12-19
+
+- Built-in **Dotmail panel** in the DSH sidebar: overview counters, compose with recipient parsing, full-draft review gate before approval, campaign detail, inbox with reply drafting, and a mailbox setup wizard with connection test.
+- Authenticated HTTP API at `/api/dotmail` (`auth: required`) with same-origin + JSON-only checks; no password or credential reference is ever returned to the browser.
+- Accounts can be created and tested from the panel; the password is written only to the host credential store under a deterministic reference, and the non-secret definition stays in local state.
+- `dotmail_accounts` now also lists panel-created accounts; account removal is refused while unpaid or uncertain mail exists.
+- Tests: module-loader/panel registration, jsdom approval-gate interaction, HTTP authz/CSRF/whitelisting, and account-save boundaries (35 total).
+
 ## 0.1.0 — 2026-12-19
 
 - Initial authorized outbound-email plugin for DeepSeek Harness `0.3.0-rc.4`.

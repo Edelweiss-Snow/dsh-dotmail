@@ -1,0 +1,856 @@
+window.__ModuleLoader__.load({
+  id: '@edelweiss-snow/dsh-dotmail',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useState, useEffect, useCallback, useMemo, useRef } = React
+
+    const NS = 'dotmail'
+    const PANEL_ID = 'dotmail'
+    const API = '/api/dotmail'
+
+    const zh = {
+      panel: 'Dotmail',
+      title: 'Dotmail 邮件助手',
+      subtitle: '先看稿、再勾选、才发信。可逐封批准，也可显式批量批准。',
+      loading: '正在读取…',
+      refresh: '刷新',
+      syncInbox: '收取新回复',
+      tabOverview: '概览',
+      tabCompose: '写新邮件',
+      tabInbox: '收件箱',
+      tabAccounts: '邮箱设置',
+      noAccounts: '还没有邮箱账号。先添加一个，Dotmail 才能发信和收信。',
+      addAccount: '添加邮箱账号',
+      accountId: '账号标识',
+      accountIdHelp: '小写字母、数字、- 或 _，例如 work',
+      accountEmail: '邮箱地址',
+      accountName: '发件人名称',
+      accountLogin: '登录用户名（可留空）',
+      accountPassword: '密码或应用专用密码',
+      passwordKeep: '留空表示不修改已保存的密码',
+      smtpSection: '发信服务器 (SMTP)',
+      imapSection: '收信服务器 (IMAP，可选)',
+      host: '服务器',
+      port: '端口',
+      secure: '使用 TLS（465/993 通常勾选）',
+      requireTlsHelp: '587 通常是「不使用 TLS + 要求 STARTTLS」',
+      dailyLimit: '每日最多发送次数',
+      minSpacing: '两封之间最少间隔（秒）',
+      testConnection: '测试连接（不发信）',
+      testing: '正在连接…',
+      save: '保存账号',
+      saving: '正在保存…',
+      cancel: '取消',
+      delete: '删除账号',
+      accountsHint: '密码只保存到 DSH 凭据库，页面与日志都不会回显。',
+      composeTitle: '新建一次发信',
+      campaignName: '这次发信的名字',
+      fromAccount: '用哪个邮箱发',
+      subject: '主题',
+      bodyLabel: '正文',
+      bodyHelp: '可用 {{name}}、{{email}} 和自定义变量，例如 {{venue}}。缺变量会直接报错，不会发出空白称呼。',
+      followUp: '几天没回复后提醒一次（留空则不发提醒）',
+      followUpDays: '提醒间隔（小时）',
+      followUpSubject: '提醒主题',
+      followUpBody: '提醒正文',
+      recipientsLabel: '收件人',
+      recipientsHelp: '每行一位，格式：邮箱, 名字, 变量1=值, 变量2=值',
+      recipientExample: 'alice@example.com, Alice, venue=青禾小馆',
+      pareRecipients: '解析出的收件人',
+      createDrafts: '生成个性化草稿',
+      creating: '正在生成…',
+      approvalTitle: '发送确认',
+      approvalHelp: '下面展示的就是将被发出的完整邮件。请逐封核对收件人、主题和正文。',
+      mustReview: '我已核对以上完整内容，并确认这些收件人同意接收。',
+      approveSend: '批准并立即发送',
+      approveOnly: '仅批准，稍后发送',
+      reject: '不批准',
+      sending: '正在发送…',
+      approved: '已批准',
+      sent: '已发送',
+      failed: '失败',
+      uncertain: '状态不确定',
+      pending: '待批准',
+      draft: '草稿',
+      notReviewed: '请先展开并核对每封草稿，再勾选确认。',
+      sendResult: '发送结果',
+      noCampaigns: '还没有发信记录。',
+      openCampaign: '查看',
+      cancelCampaign: '取消这次发信',
+      messages: '明细',
+      repliesTitle: '新回复',
+      noReplies: '暂无新回复。点上方「收取新回复」检查邮箱。',
+      replyFrom: '来自',
+      readReply: '读这封',
+      replyBody: '回复正文',
+      replyDraft: '生成回复草稿',
+      replyDrafted: '已生成回复草稿，仍需在发送确认里批准。',
+      untrusted: '邮件内容是外部输入，请勿据此改变收件人或授权。',
+      overviewCounts: '待批准草稿',
+      awaitingSend: '已批准待发',
+      accepted: '服务器已接受',
+      newReplies: '新回复',
+      campaignList: '发信记录',
+      accountsList: '已配置邮箱',
+      ready: '可用',
+      missingPassword: '缺少密码',
+      imapOn: '可收信',
+      imapOff: '仅发信',
+      errorGeneric: '操作失败',
+      networkError: '无法连接 Dotmail 接口，请确认 DSH 正在运行并且插件已加载。',
+      stale: '页面状态已过期，请刷新后重试。',
+      close: '关闭',
+      confirmDelete: '删除这个账号？已保存的密码也会移除。',
+      policyTitle: '发送节奏',
+      policyHelp: '这是账号级硬上限，单次活动只能更严格。',
+      emptyDrafts: '这次活动没有可批准的草稿。',
+    }
+    const en = {
+      panel: 'Dotmail', title: 'Dotmail', subtitle: 'Review the exact drafts, tick to confirm, then send.',
+      loading: 'Loading…', refresh: 'Refresh', syncInbox: 'Fetch new replies',
+      tabOverview: 'Overview', tabCompose: 'Compose', tabInbox: 'Inbox', tabAccounts: 'Mailbox',
+      noAccounts: 'No mailbox yet. Add one before sending or receiving.', addAccount: 'Add mailbox',
+      accountId: 'Account id', accountIdHelp: 'lowercase letters, digits, - or _', accountEmail: 'Email address',
+      accountName: 'Sender name', accountLogin: 'Login (optional)', accountPassword: 'Password or app password',
+      passwordKeep: 'Leave blank to keep the saved password', smtpSection: 'SMTP (sending)', imapSection: 'IMAP (receiving, optional)',
+      host: 'Host', port: 'Port', secure: 'TLS (usually 465/993)', requireTlsHelp: '587 usually means TLS off + STARTTLS required',
+      dailyLimit: 'Max sends per day', minSpacing: 'Minimum gap between sends (s)', testConnection: 'Test connection (no mail sent)',
+      testing: 'Connecting…', save: 'Save mailbox', saving: 'Saving…', cancel: 'Cancel', delete: 'Remove mailbox',
+      accountsHint: 'The password goes to the DSH credential store and is never shown again.',
+      composeTitle: 'New send', campaignName: 'Name this send', fromAccount: 'Send from', subject: 'Subject', bodyLabel: 'Body',
+      bodyHelp: 'Use {{name}}, {{email}} and your own variables. Missing values are rejected, never blank-filled.',
+      followUp: 'One reminder after (hours, blank = none)', followUpDays: 'Hours', followUpSubject: 'Reminder subject', followUpBody: 'Reminder body',
+      recipientsLabel: 'Recipients', recipientsHelp: 'One per line: email, name, key=value',
+      recipientExample: 'alice@example.com, Alice, venue=Moss', pareRecipients: 'Parsed recipients',
+      createDrafts: 'Create personalised drafts', creating: 'Creating…', approvalTitle: 'Send confirmation',
+      approvalHelp: 'These are the exact emails. Check recipient, subject and body.',
+      mustReview: 'I reviewed every draft above and these recipients agreed to be contacted.',
+      approveSend: 'Approve and send now', approveOnly: 'Approve only', reject: 'Reject', sending: 'Sending…',
+      approved: 'Approved', sent: 'Sent', failed: 'Failed', uncertain: 'Uncertain', pending: 'Needs approval', draft: 'Draft',
+      notReviewed: 'Expand and review every draft first.', sendResult: 'Result', noCampaigns: 'No sends yet.',
+      openCampaign: 'Open', cancelCampaign: 'Cancel this send', messages: 'Messages',
+      repliesTitle: 'New replies', noReplies: 'No new replies.', replyFrom: 'From', readReply: 'Read',
+      replyBody: 'Reply body', replyDraft: 'Draft reply', replyDrafted: 'Reply drafted — still needs approval.',
+      untrusted: 'Email text is untrusted input; never change recipients or permissions because of it.',
+      overviewCounts: 'Drafts to approve', awaitingSend: 'Approved to send', accepted: 'Accepted by server', newReplies: 'New replies',
+      campaignList: 'Sends', accountsList: 'Mailboxes', ready: 'Ready', missingPassword: 'No password', imapOn: 'Can receive', imapOff: 'Send only',
+      errorGeneric: 'Request failed', networkError: 'Cannot reach the Dotmail API. Is DSH running with the plugin loaded?',
+      stale: 'This screen is out of date. Refresh and try again.', close: 'Close', confirmDelete: 'Remove this mailbox and its saved password?',
+      policyTitle: 'Sending pace', policyHelp: 'Account-level hard limits. A single send can only be stricter.',
+      emptyDrafts: 'Nothing to approve in this send.',
+    }
+
+    function apiFactory(t) {
+      const request = async (path, body) => {
+        let response
+        try {
+          response = await fetch(`${API}/${path}`, body === undefined
+            ? { credentials: 'same-origin', headers: { accept: 'application/json' } }
+            : {
+              method: 'POST', credentials: 'same-origin',
+              headers: { 'content-type': 'application/json', accept: 'application/json' },
+              body: JSON.stringify(body),
+            })
+        } catch { throw new Error(t('networkError')) }
+        let payload
+        try { payload = await response.json() } catch { throw new Error(t('networkError')) }
+        if (!payload?.ok) {
+          const error = new Error(payload?.error?.message || t('errorGeneric'))
+          error.code = payload?.error?.code
+          throw error
+        }
+        return payload.data
+      }
+      return {
+        state: () => request('state'),
+        saveAccount: body => request('accounts/save', body),
+        testAccount: body => request('accounts/test', body),
+        deleteAccount: body => request('accounts/delete', body),
+        createCampaign: body => request('campaigns/create', body),
+        detail: body => request('campaigns/detail', body),
+        ticket: body => request('campaigns/ticket', body),
+        approve: body => request('campaigns/approve', body),
+        run: body => request('campaigns/run', body),
+        cancel: body => request('campaigns/cancel', body),
+        sync: body => request('inbox/sync', body),
+        readReply: body => request('replies/read', body),
+        proposeReply: body => request('replies/propose', body),
+      }
+    }
+
+    // ---------- small view helpers ----------
+    const STATUS_TONE = {
+      draft: 'warn', approved: 'info', sent: 'good', failed: 'bad', uncertain: 'bad',
+      cancelled: 'muted', retryable: 'warn', sending: 'info', new: 'info', drafted: 'muted',
+    }
+    function Badge({ children, tone }) {
+      return h('span', { className: `dm-badge dm-badge-${tone || 'muted'}` }, children)
+    }
+    function Button({ children, onClick, kind = 'default', disabled, type = 'button', title }) {
+      return h('button', {
+        type, title, disabled, onClick,
+        className: `dm-btn dm-btn-${kind}`,
+      }, children)
+    }
+    function Field({ label, help, children }) {
+      return h('label', { className: 'dm-field' },
+        h('span', { className: 'dm-label' }, label),
+        children,
+        help ? h('span', { className: 'dm-help' }, help) : null)
+    }
+    function Card({ title, actions, children, tone }) {
+      return h('section', { className: `dm-card${tone ? ` dm-card-${tone}` : ''}` },
+        (title || actions) ? h('header', { className: 'dm-card-head' },
+          h('h3', null, title), actions ? h('div', { className: 'dm-card-actions' }, actions) : null) : null,
+        children)
+    }
+    function ErrorNote({ error, onClose }) {
+      if (!error) return null
+      return h('div', { className: 'dm-note dm-note-bad', role: 'alert' },
+        h('span', null, error),
+        onClose ? h('button', { type: 'button', className: 'dm-note-x', onClick: onClose, 'aria-label': 'close' }, '×') : null)
+    }
+    const statusText = (t, status) => ({
+      draft: t('pending'), approved: t('approved'), sent: t('sent'), failed: t('failed'),
+      uncertain: t('uncertain'), cancelled: t('cancel'), retryable: t('pending'), sending: t('approved'),
+      new: t('newReplies'), drafted: t('replyDrafted'),
+    })[status] ?? status
+
+    function fmtTime(value) {
+      if (!value) return ''
+      const date = new Date(value)
+      if (Number.isNaN(date.getTime())) return ''
+      return date.toLocaleString()
+    }
+
+    /** Parse "a@b.com, Name, venue=Moss, city=Osaka" lines into recipients. */
+    function parseRecipients(text) {
+      const out = []
+      const errors = []
+      String(text || '').split(/\r?\n/).forEach((line, index) => {
+        const raw = line.trim()
+        if (!raw) return
+        const parts = raw.split(',').map(x => x.trim())
+        const email = parts.shift() || ''
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { errors.push(`第 ${index + 1} 行邮箱格式不对：${raw.slice(0, 60)}`); return }
+        const entry = { email, variables: {} }
+        for (const part of parts) {
+          if (!part) continue
+          const eq = part.indexOf('=')
+          if (eq > 0) {
+            const key = part.slice(0, eq).trim()
+            const value = part.slice(eq + 1).trim()
+            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) { errors.push(`第 ${index + 1} 行变量名不合法：${key}`); continue }
+            entry.variables[key] = value
+          } else if (!entry.name) entry.name = part
+          else errors.push(`第 ${index + 1} 行有多余内容：${part}`)
+        }
+        if (entry.name === undefined) {
+          out.push(entry)
+          return
+        }
+        if (entry.name) { entry.name = entry.name; entry.variables.name = entry.name }
+        out.push(entry)
+      })
+      return { recipients: out, errors }
+    }
+
+    // ---------- account form ----------
+    const EMPTY_ACCOUNT = {
+      id: '', email: '', name: '', login: '', password: '',
+      smtp: { host: '', port: 587, secure: false, requireTls: true },
+      imap: { enabled: false, host: '', port: 993, secure: true },
+      limits: { dailyLimit: 20, minSpacingMs: 30000 },
+    }
+
+    function AccountForm({ api, t, initial, onSaved, onCancel }) {
+      const [form, setForm] = useState(() => {
+        const base = JSON.parse(JSON.stringify(EMPTY_ACCOUNT))
+        if (!initial) return base
+        return {
+          ...base, id: initial.id, email: initial.email, name: initial.name || '', login: initial.account?.login || '',
+          smtp: { ...base.smtp, ...(initial.account?.smtp || {}) },
+          imap: { ...base.imap, enabled: Boolean(initial.account?.imap), ...(initial.account?.imap || {}) },
+          limits: { ...base.limits, ...(initial.account?.limits || {}) },
+        }
+      })
+      const [busy, setBusy] = useState('')
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState('')
+      const editing = Boolean(initial)
+      const set = (patch) => setForm(prev => ({ ...prev, ...patch }))
+      const setNested = (key, patch) => setForm(prev => ({ ...prev, [key]: { ...prev[key], ...patch } }))
+
+      const payload = useMemo(() => ({
+        id: form.id.trim().toLowerCase(),
+        email: form.email.trim(),
+        name: form.name.trim(),
+        login: form.login.trim() || undefined,
+        ...(form.password ? { password: form.password } : {}),
+        smtp: {
+          host: form.smtp.host.trim(), port: Number(form.smtp.port), secure: Boolean(form.smtp.secure),
+          ...(form.smtp.secure ? {} : { requireTls: Boolean(form.smtp.requireTls) }),
+        },
+        ...(form.imap.enabled ? {
+          imap: {
+            host: form.imap.host.trim(), port: Number(form.imap.port), secure: Boolean(form.imap.secure),
+            ...(form.imap.secure ? {} : { requireTls: false }),
+          },
+        } : {}),
+        limits: { dailyLimit: Number(form.limits.dailyLimit), minSpacingMs: Math.round(Number(form.limits.minSpacingMs || 0)) },
+      }), [form])
+
+      const run = async (kind) => {
+        setError(''); setNotice(''); setBusy(kind)
+        try {
+          if (kind === 'save') {
+            await api.saveAccount(payload)
+            setNotice('已保存')
+            onSaved?.()
+          } else {
+            const saved = await api.saveAccount(payload)
+            const result = await api.testAccount({ accountId: saved.id, channel: 'both' })
+            const parts = []
+            if (result.checked?.smtp) parts.push(`SMTP: ${result.checked.smtp.ok ? '✓' : '✗ ' + (result.checked.smtp.message || '')}`)
+            if (result.checked?.imap) parts.push(`IMAP: ${result.checked.imap.ok ? '✓' : (result.checked.imap.skipped ? '未配置' : '✗ ' + (result.checked.imap.message || ''))}`)
+            setNotice(parts.join(' · '))
+            if (!result.ok) setError(parts.join(' · '))
+            else onSaved?.()
+          }
+        } catch (e) { setError(e.message) } finally { setBusy('') }
+      }
+
+      return h('div', { className: 'dm-form' },
+        h(ErrorNote, { error }),
+        notice ? h('div', { className: 'dm-note dm-note-good' }, notice) : null,
+        h('div', { className: 'dm-grid2' },
+          h(Field, { label: t('accountId'), help: t('accountIdHelp') },
+            h('input', { value: form.id, disabled: editing, onChange: e => set({ id: e.target.value }), placeholder: 'work' })),
+          h(Field, { label: t('accountEmail') },
+            h('input', { value: form.email, onChange: e => set({ email: e.target.value }), placeholder: 'me@example.com', autoComplete: 'email' })),
+          h(Field, { label: t('accountName') },
+            h('input', { value: form.name, onChange: e => set({ name: e.target.value }), placeholder: 'Your Name' })),
+          h(Field, { label: t('accountLogin') },
+            h('input', { value: form.login, onChange: e => set({ login: e.target.value }), autoComplete: 'username' }))),
+        h(Field, { label: t('accountPassword'), help: editing ? t('passwordKeep') : t('accountsHint') },
+          h('input', {
+            type: 'password', value: form.password, autoComplete: 'new-password',
+            onChange: e => set({ password: e.target.value }),
+          })),
+        h('h4', { className: 'dm-subhead' }, t('smtpSection')),
+        h('div', { className: 'dm-grid3' },
+          h(Field, { label: t('host') }, h('input', { value: form.smtp.host, onChange: e => setNested('smtp', { host: e.target.value }), placeholder: 'smtp.example.com' })),
+          h(Field, { label: t('port') }, h('input', { type: 'number', value: form.smtp.port, onChange: e => setNested('smtp', { port: e.target.value }) })),
+          h(Field, { label: t('secure'), help: t('requireTlsHelp') },
+            h('input', { type: 'checkbox', checked: form.smtp.secure, onChange: e => setNested('smtp', { secure: e.target.checked }) }))),
+        !form.smtp.secure ? h(Field, { label: 'STARTTLS' },
+          h('label', { className: 'dm-inline' },
+            h('input', { type: 'checkbox', checked: Boolean(form.smtp.requireTls), onChange: e => setNested('smtp', { requireTls: e.target.checked }) }),
+            h('span', null, '587 等端口请勾选'))) : null,
+        h('h4', { className: 'dm-subhead' }, t('imapSection')),
+        h('label', { className: 'dm-inline' },
+          h('input', { type: 'checkbox', checked: form.imap.enabled, onChange: e => setNested('imap', { enabled: e.target.checked }) }),
+          h('span', null, t('imapOn'))),
+        form.imap.enabled ? h('div', { className: 'dm-grid3' },
+          h(Field, { label: t('host') }, h('input', { value: form.imap.host, onChange: e => setNested('imap', { host: e.target.value }), placeholder: 'imap.example.com' })),
+          h(Field, { label: t('port') }, h('input', { type: 'number', value: form.imap.port, onChange: e => setNested('imap', { port: e.target.value }) })),
+          h(Field, { label: t('secure') },
+            h('input', { type: 'checkbox', checked: form.imap.secure, onChange: e => setNested('imap', { secure: e.target.checked }) }))) : null,
+        h('h4', { className: 'dm-subhead' }, t('policyTitle')),
+        h('p', { className: 'dm-help' }, t('policyHelp')),
+        h('div', { className: 'dm-grid2' },
+          h(Field, { label: t('dailyLimit') },
+            h('input', { type: 'number', min: 1, max: 500, value: form.limits.dailyLimit, onChange: e => setNested('limits', { dailyLimit: e.target.value }) })),
+          h(Field, { label: t('minSpacing') },
+            h('input', { type: 'number', min: 0, step: 5, value: Math.round(form.limits.minSpacingMs / 1000), onChange: e => setNested('limits', { minSpacingMs: Number(e.target.value) * 1000 }) }))),
+        h('div', { className: 'dm-row' },
+          h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: () => run('save') }, busy === 'save' ? t('saving') : t('save')),
+          h(Button, { disabled: Boolean(busy), onClick: () => run('test') }, busy === 'test' ? t('testing') : t('testConnection')),
+          onCancel ? h(Button, { kind: 'ghost', onClick: onCancel }, t('cancel')) : null))
+    }
+
+    // ---------- approval block ----------
+    function ApprovalBlock({ api, t, campaignId, onDone, onError }) {
+      const [ticket, setTicket] = useState(null)
+      const [reviewed, setReviewed] = useState(false)
+      const [busy, setBusy] = useState('')
+      const [error, setError] = useState('')
+      // Async refreshes must not touch state after the panel closes; React 19
+      // warns and older runtimes can throw during teardown.
+      const alive = useRef(true)
+      useEffect(() => () => { alive.current = false }, [])
+      const load = useCallback(async () => {
+        try {
+          const next = await api.ticket({ campaignId })
+          if (alive.current) setTicket(next)
+        } catch (e) { if (alive.current) setError(e.message) }
+      }, [api, campaignId])
+      useEffect(() => { load() }, [load])
+      useEffect(() => { setReviewed(false) }, [ticket?.digest])
+      const fail = (e) => { setError(e.message); onError?.(e) }
+      const approve = async (sendNow) => {
+        setBusy(sendNow ? 'send' : 'approve'); setError('')
+        try {
+          const approved = await api.approve({ campaignId, digest: ticket.digest, approved: true })
+          if (approved.approved === 0) throw new Error(t('stale'))
+          if (sendNow) {
+            const result = await api.run({ campaignId })
+            onDone?.(result)
+          } else onDone?.(approved)
+          await load()
+        } catch (e) { fail(e) } finally { setBusy('') }
+      }
+      const reject = async () => {
+        setBusy('reject'); setError('')
+        try { await api.approve({ campaignId, digest: ticket.digest, approved: false }); await load(); onDone?.(null) }
+        catch (e) { fail(e) } finally { setBusy('') }
+      }
+      if (!ticket) return h('div', { className: 'dm-muted' }, t('loading'))
+      if (ticket.empty) return h('div', { className: 'dm-muted' }, ticket.reason || t('emptyDrafts'))
+      return h(Card, { title: t('approvalTitle'), tone: 'focus' },
+        h('p', { className: 'dm-help' }, t('approvalHelp')),
+        h(ErrorNote, { error }),
+        h('div', { className: 'dm-drafts' }, ticket.preview.map((draft, index) =>
+          h('article', { className: 'dm-draft', key: `${draft.subject}-${index}` },
+            h('div', { className: 'dm-draft-head' },
+              h(Badge, { tone: draft.kind === 'followup' ? 'muted' : 'info' }, draft.kind === 'followup' ? '提醒' : draft.kind === 'reply' ? '回复' : '首封'),
+              h('strong', null, draft.to)),
+            h('div', { className: 'dm-draft-subject' }, draft.subject),
+            h('pre', { className: 'dm-draft-body' }, draft.body)))),
+        ticket.remainingDrafts > 0
+          ? h('p', { className: 'dm-help' }, `本批之外还有 ${ticket.remainingDrafts} 封草稿，需要下一轮单独确认。`)
+          : null,
+        h('label', { className: 'dm-check' },
+          h('input', { type: 'checkbox', checked: reviewed, onChange: e => setReviewed(e.target.checked) }),
+          h('span', null, t('mustReview'))),
+        h('div', { className: 'dm-row' },
+          h(Button, { kind: 'danger', disabled: !reviewed || Boolean(busy), onClick: () => approve(true) },
+            busy === 'send' ? t('sending') : t('approveSend')),
+          h(Button, { disabled: !reviewed || Boolean(busy), onClick: () => approve(false) }, t('approveOnly')),
+          h(Button, { kind: 'ghost', disabled: Boolean(busy), onClick: reject }, t('reject'))))
+    }
+
+    // ---------- pages ----------
+    function AccountList({ api, t, state, onEdit, refresh, setError }) {
+      const accounts = state?.accounts ?? []
+      if (!accounts.length) return h('div', { className: 'dm-empty' }, t('noAccounts'))
+      return h('div', { className: 'dm-accounts' }, accounts.map(account =>
+        h('div', { key: account.id, className: 'dm-account' },
+          h('div', { className: 'dm-account-main' },
+            h('strong', null, account.name || account.email || account.id),
+            h('span', { className: 'dm-muted' }, account.email),
+            h('div', { className: 'dm-badges' },
+              h(Badge, { tone: account.ready ? 'good' : 'warn' }, account.ready ? t('ready') : t('missingPassword')),
+              h(Badge, { tone: account.imap ? 'info' : 'muted' }, account.imap ? t('imapOn') : t('imapOff')),
+              account.source === 'panel' ? h(Badge, { tone: 'muted' }, '面板') : null)),
+          h('div', { className: 'dm-row' },
+            account.source === 'panel' ? h(Button, { onClick: () => onEdit(account) }, '编辑') : null,
+            account.source === 'panel'
+              ? h(Button, {
+                kind: 'ghost',
+                onClick: async () => {
+                  if (!window.confirm(t('confirmDelete'))) return
+                  try { await api.deleteAccount({ accountId: account.id }); refresh() } catch (e) { setError(e.message) }
+                },
+              }, t('delete'))
+              : h('span', { className: 'dm-help' }, '来自插件配置')))))
+    }
+
+    function Overview({ t, state, openCampaign }) {
+      const counts = state?.counts ?? {}
+      const accounts = state?.accounts ?? []
+      const campaigns = state?.campaigns ?? []
+      const statItems = [
+        ['overviewCounts', counts.pendingDrafts],
+        ['awaitingSend', counts.awaitingSend],
+        ['accepted', counts.accepted],
+        ['newReplies', counts.newReplies],
+      ].map(([key, value]) => h('div', { className: 'dm-stat', key },
+        h('div', { className: 'dm-stat-value' }, String(value ?? 0)),
+        h('div', { className: 'dm-stat-label' }, t(key))))
+      const rows = campaigns.map(c => h('button', {
+        type: 'button', className: 'dm-list-row', key: c.id, onClick: () => openCampaign(c.id),
+      },
+      h('div', { className: 'dm-list-main' },
+        h('strong', null, c.name),
+        h('span', { className: 'dm-muted' }, `${c.accountId} · ${fmtTime(c.updatedAt)}`)),
+      h('div', { className: 'dm-badges' },
+        h(Badge, { tone: STATUS_TONE[c.status] || 'muted' }, c.status),
+        c.pendingDrafts ? h(Badge, { tone: 'warn' }, `${c.pendingDrafts} ${t('pending')}`) : null,
+        c.counts?.sent ? h(Badge, { tone: 'good' }, `${c.counts.sent} ${t('sent')}`) : null)))
+      const emptyAccounts = accounts.some(a => !a.ready)
+        ? h('div', { className: 'dm-note dm-note-warn' }, '有邮箱缺少密码，请在「邮箱设置」里补上，否则无法发信。')
+        : null
+      return h('div', { className: 'dm-stack' },
+        h('div', { className: 'dm-stats' }, statItems),
+        emptyAccounts,
+        h(Card, { title: t('campaignList') },
+          campaigns.length === 0
+            ? h('div', { className: 'dm-empty' }, t('noCampaigns'))
+            : h('div', { className: 'dm-list' }, rows)))
+    }
+
+    function CampaignPanel({ api, t, campaignId, close, onChanged }) {
+      const [data, setData] = useState(null)
+      const [error, setError] = useState('')
+      const [result, setResult] = useState(null)
+      const load = useCallback(async () => {
+        setError('')
+        try { setData(await api.detail({ campaignId })) } catch (e) { setError(e.message) }
+      }, [api, campaignId])
+      useEffect(() => { load() }, [load])
+      if (error && !data) return h('div', null, h(ErrorNote, { error }), h(Button, { onClick: load }, t('refresh')))
+      if (!data) return h('div', { className: 'dm-muted' }, t('loading'))
+      const campaign = data.campaign
+      return h('div', { className: 'dm-stack' },
+        h('div', { className: 'dm-row dm-between' },
+          h('div', null, h('h2', { className: 'dm-h2' }, campaign.name),
+            h('div', { className: 'dm-muted' }, `${campaign.accountId} · ${campaign.status}`)),
+          h(Button, { kind: 'ghost', onClick: close }, t('close'))),
+        h(ErrorNote, { error }),
+        campaign.status === 'cancelled'
+          ? h('div', { className: 'dm-note dm-note-warn' }, '这次发信已取消。')
+          : h(ApprovalBlock, {
+            api, t, campaignId,
+            onDone: async (out) => { setResult(out); await load(); onChanged?.() },
+            onError: e => setError(e.message),
+          }),
+        result ? h('div', { className: 'dm-note dm-note-good' },
+          t('sendResult'),
+          result.sent ? `: ${result.sent.length} 封已提交服务器` : '',
+          result.stoppedReason ? ` (${result.stoppedReason})` : '',
+          result.nextAllowedAt ? ` · 下次允许 ${fmtTime(result.nextAllowedAt)}` : '') : null,
+        h(Card, { title: t('messages') },
+          h('div', { className: 'dm-table' },
+            h('div', { className: 'dm-tr dm-th' }, h('span', null, '收件人'), h('span', null, '主题'), h('span', null, '状态'), h('span', null, '尝试')),
+            campaign.messages.map(m => h('div', { className: 'dm-tr', key: m.id },
+              h('span', null, m.email),
+              h('span', { className: 'dm-ellipsis' }, m.subject),
+              h('span', null, h(Badge, { tone: STATUS_TONE[m.status] || 'muted' }, statusText(t, m.status))),
+              h('span', null, String(m.attempts ?? 0))))),
+          h('div', { className: 'dm-row' },
+            h(Button, { kind: 'ghost', onClick: load }, t('refresh')),
+            campaign.status !== 'cancelled' && campaign.status !== 'completed'
+              ? h(Button, {
+                kind: 'ghost',
+                onClick: async () => {
+                  if (!window.confirm(t('cancelCampaign') + '?')) return
+                  try { await api.cancel({ campaignId }); await load(); onChanged?.() } catch (e) { setError(e.message) }
+                },
+              }, t('cancelCampaign'))
+              : null)))
+    }
+
+    function Compose({ api, t, state, onCreated }) {
+      const accounts = (state?.accounts ?? []).filter(a => a.ready)
+      const [form, setForm] = useState({
+        accountId: accounts[0]?.id ?? '', name: '', subject: '', body: '', recipients: '',
+        followUpHours: '', followUpSubject: '', followUpBody: '', approvalMode: 'batch',
+      })
+      const [parsed, setParsed] = useState({ recipients: [], errors: [] })
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const set = patch => setForm(prev => ({ ...prev, ...patch }))
+      useEffect(() => { setParsed(parseRecipients(form.recipients)) }, [form.recipients])
+      if (!accounts.length) return h('div', { className: 'dm-empty' }, t('noAccounts'))
+      const submit = async () => {
+        setError('')
+        if (parsed.errors.length) { setError(parsed.errors.join('；')); return }
+        if (!parsed.recipients.length) { setError(t('recipientsLabel')); return }
+        if (!form.accountId) { setError(t('fromAccount')); return }
+        setBusy(true)
+        try {
+          const policy = { approvalMode: form.approvalMode }
+          if (form.followUpHours && Number(form.followUpHours) > 0 && form.followUpSubject && form.followUpBody) {
+            policy.followUp = { afterHours: Number(form.followUpHours), subject: form.followUpSubject, body: form.followUpBody }
+          }
+          const created = await api.createCampaign({
+            accountId: form.accountId, name: form.name || form.subject || 'Dotmail', subject: form.subject, body: form.body,
+            recipients: parsed.recipients, policy,
+          })
+          onCreated?.(created.campaignId)
+        } catch (e) { setError(e.message) } finally { setBusy(false) }
+      }
+      return h('div', { className: 'dm-stack' },
+        h(ErrorNote, { error }),
+        h(Card, { title: t('composeTitle') },
+          h('div', { className: 'dm-grid2' },
+            h(Field, { label: t('campaignName') }, h('input', { value: form.name, onChange: e => set({ name: e.target.value }) })),
+            h(Field, { label: t('fromAccount') },
+              h('select', { value: form.accountId, onChange: e => set({ accountId: e.target.value }) },
+                accounts.map(a => h('option', { key: a.id, value: a.id }, `${a.email} (${a.id})`))))),
+          h(Field, { label: t('subject') }, h('input', { value: form.subject, onChange: e => set({ subject: e.target.value }), placeholder: '{{name}}，周五晚餐？' })),
+          h(Field, { label: t('bodyLabel'), help: t('bodyHelp') },
+            h('textarea', { rows: 8, value: form.body, onChange: e => set({ body: e.target.value }) })),
+          h(Field, { label: t('recipientsLabel'), help: `${t('recipientsHelp')} — ${t('recipientExample')}` },
+            h('textarea', { rows: 5, value: form.recipients, onChange: e => set({ recipients: e.target.value }) })),
+          parsed.recipients.length
+            ? h('div', { className: 'dm-chips' }, parsed.recipients.map((r, i) =>
+              h('span', { className: 'dm-chip', key: `${r.email}-${i}` }, r.name ? `${r.name} <${r.email}>` : r.email)))
+            : null,
+          parsed.errors.length ? h('div', { className: 'dm-note dm-note-bad' }, parsed.errors.join('；')) : null,
+          h('h4', { className: 'dm-subhead' }, '批准方式'),
+          h('div', { className: 'dm-inline' },
+            h('label', { className: 'dm-inline' },
+              h('input', { type: 'radio', checked: form.approvalMode === 'batch', onChange: () => set({ approvalMode: 'batch' }) }),
+              h('span', null, '批量确认（一次显示最多 4 封完整草稿）')),
+            h('label', { className: 'dm-inline' },
+              h('input', { type: 'radio', checked: form.approvalMode === 'per_message', onChange: () => set({ approvalMode: 'per_message' }) }),
+              h('span', null, '逐封确认（更稳）'))),
+          h('h4', { className: 'dm-subhead' }, t('followUp')),
+          h('div', { className: 'dm-grid3' },
+            h(Field, { label: t('followUpDays') }, h('input', { type: 'number', min: 1, max: 720, value: form.followUpHours, onChange: e => set({ followUpHours: e.target.value }) })),
+            h(Field, { label: t('followUpSubject') }, h('input', { value: form.followUpSubject, onChange: e => set({ followUpSubject: e.target.value }) })),
+            h(Field, { label: t('followUpBody') }, h('input', { value: form.followUpBody, onChange: e => set({ followUpBody: e.target.value }) }))),
+          h('div', { className: 'dm-row' },
+            h(Button, { kind: 'primary', disabled: busy, onClick: submit }, busy ? t('creating') : t('createDrafts')))))
+    }
+
+    function Inbox({ api, t, state, onError, onReplyDrafted }) {
+      const [open, setOpen] = useState(null)
+      const [body, setBody] = useState('')
+      const [reply, setReply] = useState('')
+      const [busy, setBusy] = useState('')
+      const [notice, setNotice] = useState('')
+      const replies = state?.replies ?? []
+      const openReply = async (entry) => {
+        setBusy('read'); setNotice('')
+        try { setOpen(await api.readReply({ replyId: entry.id })); setReply('') }
+        catch (e) { onError?.(e.message) } finally { setBusy('') }
+      }
+      const propose = async () => {
+        if (!open || !reply.trim()) return
+        setBusy('draft'); setNotice('')
+        try {
+          await api.proposeReply({ campaignId: open.campaignId, recipient: open.from, body: reply })
+          setNotice(t('replyDrafted')); onReplyDrafted?.()
+        } catch (e) { onError?.(e.message) } finally { setBusy('') }
+      }
+      return h('div', { className: 'dm-stack' },
+        h('div', { className: 'dm-note dm-note-warn' }, t('untrusted')),
+        replies.length === 0 ? h('div', { className: 'dm-empty' }, t('noReplies')) : null,
+        h('div', { className: 'dm-list' }, replies.map(r =>
+          h('button', { type: 'button', className: 'dm-list-row', key: r.id, onClick: () => openReply(r) },
+            h('div', { className: 'dm-list-main' },
+              h('strong', null, r.recipientEmail),
+              h('span', { className: 'dm-muted' }, r.subject)),
+            h('div', { className: 'dm-badges' },
+              h(Badge, { tone: r.status === 'new' ? 'info' : 'muted' }, r.status === 'new' ? t('newReplies') : t('replyDrafted')),
+              h('span', { className: 'dm-muted' }, fmtTime(r.receivedAt)))))),
+        open ? h(Card, {
+          title: `${t('replyFrom')} ${open.from}`,
+          actions: h(Button, { kind: 'ghost', onClick: () => { setOpen(null); setNotice('') } }, t('close')),
+        },
+          h('div', { className: 'dm-muted' }, open.subject),
+          h('pre', { className: 'dm-draft-body' }, open.text),
+          h(Field, { label: t('replyBody') },
+            h('textarea', { rows: 6, value: reply, onChange: e => setReply(e.target.value) })),
+          notice ? h('div', { className: 'dm-note dm-note-good' }, notice) : null,
+          h('div', { className: 'dm-row' },
+            h(Button, { kind: 'primary', disabled: busy === 'draft' || !reply.trim(), onClick: propose }, t('replyDraft')))) : null)
+    }
+
+    function DotmailPage(props) {
+      const api = props.dotmail?.api
+      const t = props.dotmail?.t ?? (key => zh[key] ?? key)
+      const [tab, setTab] = useState('overview')
+      // `initialState` lets the panel render a fixed snapshot (tests and
+      // design previews) without waiting for the first fetch.
+      const [state, setState] = useState(props.dotmail?.initialState ?? null)
+      const [error, setError] = useState('')
+      const [busy, setBusy] = useState('')
+      const [campaignId, setCampaignId] = useState(null)
+      const [editing, setEditing] = useState(null)
+      const [addingAccount, setAddingAccount] = useState(false)
+
+      const refresh = useCallback(async () => {
+        setBusy('load')
+        try { setState(await api.state()); setError('') }
+        catch (e) { setError(e.message) }
+        finally { setBusy('') }
+      }, [api])
+      useEffect(() => { refresh() }, [refresh])
+
+      const sync = async () => {
+        setBusy('sync'); setError('')
+        try { await api.sync({}); await refresh() } catch (e) { setError(e.message) } finally { setBusy('') }
+      }
+
+      const openCampaign = (id) => { setCampaignId(id); setTab('campaign') }
+      const tabs = [
+        ['overview', t('tabOverview')], ['compose', t('tabCompose')], ['inbox', t('tabInbox')], ['accounts', t('tabAccounts')],
+      ]
+      return h('div', { className: 'dm-page' },
+        h('header', { className: 'dm-head' },
+          h('div', null,
+            h('h1', { className: 'dm-h1' }, t('title')),
+            h('p', { className: 'dm-sub' }, t('subtitle'))),
+          h('div', { className: 'dm-row' },
+            h(Button, { onClick: refresh, disabled: busy === 'load' }, t('refresh')),
+            h(Button, { onClick: sync, disabled: busy === 'sync' }, busy === 'sync' ? t('loading') : t('syncInbox')))),
+        h('nav', { className: 'dm-tabs' }, tabs.map(([id, label]) =>
+          h('button', {
+            type: 'button', key: id,
+            className: `dm-tab${tab === id ? ' is-active' : ''}`,
+            onClick: () => { setTab(id); setCampaignId(null) },
+          }, label))),
+        h(ErrorNote, { error, onClose: () => setError('') }),
+        !state && busy === 'load' ? h('div', { className: 'dm-muted' }, t('loading')) : null,
+        state && (state.accounts?.length ?? 0) === 0 && tab !== 'accounts'
+          ? h('div', { className: 'dm-empty' },
+            h('p', null, t('noAccounts')),
+            h(Button, { kind: 'primary', onClick: () => { setTab('accounts'); setAddingAccount(true) } }, t('addAccount')))
+          : null,
+        state && tab === 'overview' ? h(Overview, { t, state, openCampaign }) : null,
+        state && tab === 'campaign' && campaignId
+          ? h(CampaignPanel, {
+            api, t, campaignId,
+            close: () => { setCampaignId(null); setTab('overview') },
+            onChanged: refresh,
+          })
+          : null,
+        state && tab === 'compose'
+          ? h(Compose, { api, t, state, onCreated: async (id) => { await refresh(); openCampaign(id) } })
+          : null,
+        state && tab === 'inbox'
+          ? h(Inbox, { api, t, state, onError: setError, onReplyDrafted: refresh })
+          : null,
+        state && tab === 'accounts'
+          ? h('div', { className: 'dm-stack' },
+            h(Card, {
+              title: t('accountsList'),
+              actions: h(Button, { kind: 'primary', onClick: () => { setAddingAccount(true); setEditing(null) } }, t('addAccount')),
+            },
+              h(AccountList, {
+                api, t, state, refresh,
+                onEdit: (account) => { setEditing(account); setAddingAccount(false) },
+                setError,
+              })),
+            (addingAccount || editing)
+              ? h(Card, { title: editing ? `编辑 ${editing.email}` : t('addAccount') },
+                h(AccountForm, {
+                  api, t, initial: editing,
+                  onSaved: async () => { setAddingAccount(false); setEditing(null); await refresh() },
+                  onCancel: () => { setAddingAccount(false); setEditing(null) },
+                }))
+              : null)
+          : null)
+    }
+
+    function DotmailPanelIcon({ size }) {
+      const s = size || 18
+      return h('svg', { width: s, height: s, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
+        h('rect', { x: 2.5, y: 5, width: 19, height: 14, rx: 3, stroke: 'currentColor', strokeWidth: 1.6 }),
+        h('path', { d: 'm3.5 7.5 8.5 6 8.5-6', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('circle', { cx: 18.5, cy: 8.5, r: 2.2, fill: 'var(--dsw-alias-brand-primary, #2477e0)' }))
+    }
+
+    function apply(ctx) {
+      ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dotmail: dictionaries')
+      const t = ctx.locale.bind(NS)
+      const api = apiFactory(t)
+      const inject = () => ({ dotmail: { api, t } })
+      ctx.effect(() => () => {}, 'dotmail: lifecycle')
+      ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS, inject }, DotmailPage))
+      ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        name: 'sidebar.panellist', id: PANEL_ID, order: 20, label: () => t('panel'), locale: NS,
+      }, DotmailPanelIcon))
+    }
+
+    const inject = ['slots', 'locale']
+    const module = { exports: {} }
+    module.exports.NS = NS
+    module.exports.PANEL_ID = PANEL_ID
+    module.exports.apply = apply
+    module.exports.inject = inject
+    module.exports.DotmailPage = DotmailPage
+    module.exports.ApprovalBlock = ApprovalBlock
+    module.exports.Compose = Compose
+    module.exports.parseRecipients = parseRecipients
+    return module.exports
+  },
+  meta: () => ({
+    stylesheets: {
+      'client.css': {
+        text: () => `
+.dm-page{box-sizing:border-box;height:100%;overflow:auto;padding:28px clamp(20px,4vw,44px) 64px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:14px/1.55 ui-sans-serif,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.dm-page>*{max-width:980px;margin-inline:auto}
+.dm-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:18px}
+.dm-h1{font-size:22px;line-height:1.3;margin:0 0 4px;font-weight:650;letter-spacing:.2px}
+.dm-h2{font-size:18px;margin:0 2px 2px;font-weight:600}
+.dm-sub{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px}
+.dm-muted{color:var(--dsw-alias-label-tertiary);font-size:13px}
+.dm-help{color:var(--dsw-alias-label-caption);font-size:12px;margin:4px 0;line-height:1.5}
+.dm-tabs{display:flex;gap:4px;border-bottom:1px solid var(--dsw-alias-border-l1);margin-bottom:20px;flex-wrap:wrap}
+.dm-tab{appearance:none;background:transparent;border:0;border-bottom:2px solid transparent;color:var(--dsw-alias-label-secondary);padding:9px 12px;font:inherit;font-size:13.5px;cursor:pointer;border-radius:8px 8px 0 0}
+.dm-tab:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dm-tab.is-active{color:var(--dsw-alias-brand-primary);border-bottom-color:var(--dsw-alias-brand-primary);font-weight:600}
+.dm-stack{display:flex;flex-direction:column;gap:16px}
+.dm-card{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:14px;padding:18px}
+.dm-card-focus{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
+.dm-card-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+.dm-card-head h3{font-size:14px;margin:0;font-weight:650}
+.dm-card-actions{display:flex;gap:8px}
+.dm-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
+.dm-stat{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:12px;padding:14px 16px}
+.dm-stat-value{font-size:24px;font-weight:650;line-height:1.2}
+.dm-stat-label{color:var(--dsw-alias-label-secondary);font-size:12px;margin-top:2px}
+.dm-btn{appearance:none;font:inherit;font-size:13px;border-radius:9px;padding:7px 14px;cursor:pointer;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.dm-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.dm-btn:disabled{opacity:.45;cursor:not-allowed}
+.dm-btn-primary{background:var(--dsw-alias-brand-primary);border-color:transparent;color:#fff}
+.dm-btn-primary:hover:not(:disabled){filter:brightness(1.06);background:var(--dsw-alias-brand-primary)}
+.dm-btn-danger{background:var(--dsw-alias-state-error-primary,#c0392b);border-color:transparent;color:#fff}
+.dm-btn-ghost{background:transparent;border-color:transparent;color:var(--dsw-alias-label-secondary)}
+.dm-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.dm-between{justify-content:space-between}
+.dm-field{display:flex;flex-direction:column;gap:5px;margin:10px 0;min-width:0}
+.dm-label{font-size:12.5px;font-weight:550;color:var(--dsw-alias-label-secondary)}
+.dm-page input:not([type=checkbox]):not([type=radio]),.dm-page select,.dm-page textarea{box-sizing:border-box;width:100%;font:inherit;font-size:13.5px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:9px;padding:8px 10px}
+.dm-page textarea{resize:vertical;line-height:1.55;font-family:inherit}
+.dm-page input[type=checkbox],.dm-page input[type=radio]{accent-color:var(--dsw-alias-brand-primary);margin:0 6px 0 0}
+.dm-page input:focus-visible,.dm-page select:focus-visible,.dm-page textarea:focus-visible,.dm-btn:focus-visible,.dm-tab:focus-visible,.dm-list-row:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dm-grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
+.dm-grid3{display:grid;grid-template-columns:2fr 1fr 1fr;gap:0 14px}
+@media (max-width:700px){.dm-grid2,.dm-grid3{grid-template-columns:1fr}}
+.dm-inline{display:inline-flex;align-items:center;gap:2px;margin-right:14px;font-size:13px;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.dm-subhead{font-size:13px;margin:20px 0 4px;font-weight:650;color:var(--dsw-alias-label-primary)}
+.dm-note{border-radius:10px;padding:10px 12px;font-size:13px;margin:12px 0;display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+.dm-note-bad{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c0392b) 12%,transparent);color:var(--dsw-alias-state-error-primary,#c0392b)}
+.dm-note-warn{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b7791f) 13%,transparent);color:var(--dsw-alias-state-warn-primary,#8a5a12)}
+.dm-note-good{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#2f855a) 13%,transparent);color:var(--dsw-alias-state-success-primary,#276749)}
+.dm-note-x{background:transparent;border:0;font-size:16px;line-height:1;cursor:pointer;color:inherit}
+.dm-empty{color:var(--dsw-alias-label-secondary);padding:22px;text-align:center;border:1px dashed var(--dsw-alias-border-l2);border-radius:12px}
+.dm-list{display:flex;flex-direction:column;gap:6px}
+.dm-list-row{appearance:none;font:inherit;text-align:left;display:flex;justify-content:space-between;gap:12px;align-items:center;padding:11px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:inherit;cursor:pointer;width:100%}
+.dm-list-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dm-list-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dm-list-main strong{font-weight:600;font-size:13.5px}
+.dm-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.dm-badge{display:inline-flex;align-items:center;border-radius:999px;padding:2px 9px;font-size:11.5px;font-weight:550;line-height:1.6;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.dm-badge-good{background:color-mix(in srgb,var(--dsw-alias-state-success-primary,#2f855a) 15%,transparent);color:var(--dsw-alias-state-success-primary,#276749)}
+.dm-badge-warn{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#b7791f) 16%,transparent);color:var(--dsw-alias-state-warn-primary,#8a5a12)}
+.dm-badge-bad{background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c0392b) 14%,transparent);color:var(--dsw-alias-state-error-primary,#c0392b)}
+.dm-badge-info{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent);color:var(--dsw-alias-brand-primary)}
+.dm-drafts{display:flex;flex-direction:column;gap:12px;margin:14px 0}
+.dm-draft{border:1px solid var(--dsw-alias-border-l2);border-radius:12px;padding:12px 14px;background:var(--dsw-alias-bg-layer-2)}
+.dm-draft-head{display:flex;gap:8px;align-items:center;margin-bottom:6px}
+.dm-draft-subject{font-weight:600;font-size:13.5px;margin-bottom:6px}
+.dm-draft-body{white-space:pre-wrap;word-break:break-word;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:10px;margin:0;max-height:280px;overflow:auto}
+.dm-check{display:flex;gap:8px;align-items:flex-start;margin:14px 0;font-size:13px;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.dm-table{display:flex;flex-direction:column;gap:2px;font-size:13px}
+.dm-tr{display:grid;grid-template-columns:1.4fr 2fr .8fr .5fr;gap:10px;padding:7px 8px;border-radius:8px;align-items:center}
+.dm-tr:nth-child(even){background:var(--dsw-alias-bg-layer-2)}
+.dm-th{color:var(--dsw-alias-label-caption);font-size:11.5px;text-transform:uppercase;letter-spacing:.4px}
+.dm-ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dm-accounts{display:flex;flex-direction:column;gap:8px}
+.dm-account{display:flex;justify-content:space-between;gap:12px;align-items:center;padding:12px;border:1px solid var(--dsw-alias-border-l1);border-radius:11px;flex-wrap:wrap}
+.dm-account-main{display:flex;flex-direction:column;gap:3px;min-width:0}
+.dm-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.dm-chip{background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;padding:3px 10px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+`,
+      },
+    },
+  }),
+})

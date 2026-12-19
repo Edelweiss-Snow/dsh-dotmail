@@ -1,0 +1,188 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import React from 'react'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const clientFile = path.join(here, '..', 'client.js')
+
+/** Load client.js exactly the way DSH's module loader does, with a fake React. */
+function loadClientBundle() {
+  const registrations = []
+  const styles = []
+  const previous = globalThis.window
+  globalThis.window = {
+    __ModuleLoader__: {
+      load({ id, factory, meta }) {
+        registrations.push({ id, exports: factory(name => {
+          if (name === 'react') return React
+          throw new Error(`unexpected client require: ${name}`)
+        }) })
+        if (meta) styles.push(meta())
+      },
+    },
+  }
+  try {
+    const source = fs.readFileSync(clientFile, 'utf8')
+    // eslint-disable-next-line no-new-func
+    new Function(source)()
+  } finally {
+    globalThis.window = previous
+  }
+  return { registrations, styles }
+}
+
+function fakeContext() {
+  const slots = []
+  const locales = []
+  const ctx = {
+    effect(fn) { const off = typeof fn === 'function' ? fn() : undefined; return typeof off === 'function' ? off : () => {} },
+    locale: {
+      register(ns, dicts) { locales.push({ ns, dicts }); return () => {} },
+      bind: () => (key) => key,
+    },
+    slots: {
+      inject(name, fn) { assert.ok(typeof fn === 'function'); return fn() },
+      register(options, component) { slots.push({ options, component }); return () => {} },
+    },
+  }
+  return { ctx, slots, locales }
+}
+
+test('client bundle loads through the DSH module loader and registers one panel plus its sidebar entry', () => {
+  const { registrations, styles } = loadClientBundle()
+  assert.equal(registrations.length, 1)
+  const [{ id, exports }] = registrations
+  assert.equal(id, '@edelweiss-snow/dsh-dotmail')
+  assert.equal(exports.PANEL_ID, 'dotmail')
+  assert.deepEqual(exports.inject, ['slots', 'locale'])
+  assert.equal(typeof exports.apply, 'function')
+  assert.equal(typeof exports.DotmailPage, 'function')
+
+  const { ctx, slots, locales } = fakeContext()
+  exports.apply(ctx)
+  assert.equal(locales.length, 1)
+  assert.equal(locales[0].ns, 'dotmail')
+  assert.ok(locales[0].dicts.zh.title.includes('Dotmail'))
+  assert.equal(slots.length, 2)
+  const main = slots.find(s => s.options.name === 'main')
+  const sidebar = slots.find(s => s.options.name === 'sidebar.panellist')
+  assert.ok(main, 'registers the main page slot')
+  assert.ok(sidebar, 'registers a sidebar entry')
+  assert.equal(main.options.key, 'dotmail', 'main slot key must equal the sidebar id')
+  assert.equal(sidebar.options.id, 'dotmail')
+  assert.equal(typeof sidebar.component, 'function')
+  assert.equal(main.component, exports.DotmailPage)
+
+  // Stylesheet injection is part of the module meta, not a <style> side effect.
+  assert.equal(styles.length, 1)
+  const css = styles[0].stylesheets['client.css'].text()
+  assert.match(css, /\.dm-page/)
+  assert.match(css, /--dsw-alias-bg-base/)
+  assert.doesNotMatch(css, /position:\s*fixed/i, 'the page must stay inside its slot')
+})
+
+test('page renders a usable empty state, and approval UI cannot send without the review checkbox', async () => {
+  const { registrations } = loadClientBundle()
+  const { DotmailPage } = registrations[0].exports
+  const ReactDOMServer = await import('react-dom/server')
+  const api = new Proxy({}, { get: () => async () => ({}) })
+  const t = key => ({
+    title: 'Dotmail', subtitle: 'review then send', tabOverview: '概览', tabCompose: '写信',
+    tabInbox: '收件箱', tabAccounts: '邮箱设置', refresh: '刷新', syncInbox: '收取', noAccounts: '还没有邮箱账号',
+    addAccount: '添加邮箱账号', loading: '正在读取', campaignList: '发信记录', noCampaigns: '还没有',
+    overviewCounts: '待批准', awaitingSend: '待发送', accepted: '已接受', newReplies: '新回复',
+  })[key] ?? key
+  const html = ReactDOMServer.renderToStaticMarkup(React.createElement(DotmailPage, {
+    dotmail: { api, t, initialState: { accounts: [], campaigns: [], replies: [], counts: {} } },
+  }))
+  assert.match(html, /Dotmail/)
+  assert.match(html, /还没有邮箱账号/)
+  assert.match(html, /添加邮箱账号/)
+  // Approval buttons are not part of the empty page: nothing can be sent blind.
+  assert.doesNotMatch(html, /批准并立即发送/)
+})
+
+test('approval gate: send stays disabled until the human ticks the review checkbox, then sends that exact digest', async () => {
+  const { registrations } = loadClientBundle()
+  const { ApprovalBlock } = registrations[0].exports
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://127.0.0.1:57901/' })
+  // Node exposes `navigator` as a getter-only global; define/restore it safely.
+  const hadNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const previous = { window: globalThis.window, document: globalThis.document }
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true, writable: true })
+  dom.window.HTMLElement.prototype.scrollIntoView = () => {}
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { createRoot } = await import('react-dom/client')
+  const { act } = await import('react')
+  const calls = []
+  const api = {
+    ticket: async () => ({
+      campaignId: 'cmp_1', empty: false, digest: 'digest-abc', count: 1, mode: 'per_message',
+      remainingDrafts: 0, preview: [{ kind: 'initial', to: 'alice@example.test', subject: '周五晚餐？', body: 'Alice 你好，周五晚上有空吗？' }],
+    }),
+    approve: async (body) => { calls.push(['approve', body]); return { approved: 1 } },
+    run: async (body) => { calls.push(['run', body]); return { sent: [{ to: 'alice@example.test' }] } },
+  }
+  const t = key => key
+  const root = createRoot(document.getElementById('root'))
+  await act(async () => {
+    root.render(React.createElement(ApprovalBlock, { api, t, campaignId: 'cmp_1', onDone: () => {} }))
+  })
+  const text = () => document.body.textContent
+  assert.match(text(), /alice@example\.test/)
+  assert.match(text(), /周五晚上有空吗/)
+  const buttons = () => [...document.querySelectorAll('button')]
+  const approveBtn = () => buttons().find(b => b.textContent === 'approveSend')
+  const approveOnlyBtn = () => buttons().find(b => b.textContent === 'approveOnly')
+  assert.ok(approveBtn() && approveOnlyBtn())
+  assert.equal(approveBtn().disabled, true, 'send disabled before review')
+  assert.equal(approveOnlyBtn().disabled, true, 'approve-only disabled before review')
+  assert.equal(calls.length, 0)
+  // Force a click while disabled: no network call may happen.
+  approveBtn().dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+  await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  assert.equal(calls.length, 0, 'disabled button cannot approve')
+
+  const checkbox = document.querySelector('input[type=checkbox]')
+  assert.ok(checkbox, 'the review checkbox exists')
+  await act(async () => {
+    // A real user click toggles the input; React's checkbox onChange is wired
+    // to the click event, so `.click()` is the faithful interaction.
+    checkbox.click()
+  })
+  assert.equal(approveBtn().disabled, false, 'review unlocks sending')
+  await act(async () => {
+    approveBtn().dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    await new Promise(r => setTimeout(r, 0))
+  })
+  assert.deepEqual(calls[0], ['approve', { campaignId: 'cmp_1', digest: 'digest-abc', approved: true }])
+  assert.deepEqual(calls[1], ['run', { campaignId: 'cmp_1' }])
+  await act(async () => { await new Promise(r => setTimeout(r, 10)) })
+  await act(async () => { root.unmount() })
+  await new Promise(r => setTimeout(r, 0))
+  globalThis.window = previous.window
+  globalThis.document = previous.document
+  if (hadNavigator) Object.defineProperty(globalThis, 'navigator', hadNavigator)
+  else delete globalThis.navigator
+  delete globalThis.IS_REACT_ACT_ENVIRONMENT
+})
+
+test('recipient parser accepts "email, name, key=value" and reports bad lines instead of guessing', () => {
+  const { registrations } = loadClientBundle()
+  const { parseRecipients } = registrations[0].exports
+  const good = parseRecipients('alice@example.test, Alice, venue=青禾小馆\nbob@example.test, Bob, venue=Cedar, city=Osaka')
+  assert.equal(good.errors.length, 0)
+  assert.deepEqual(good.recipients.map(r => r.email), ['alice@example.test', 'bob@example.test'])
+  assert.equal(good.recipients[0].name, 'Alice')
+  assert.deepEqual(good.recipients[0].variables, { venue: '青禾小馆', name: 'Alice' })
+  assert.equal(good.recipients[1].variables.city, 'Osaka')
+  const bad = parseRecipients('not-an-email, X\nok@example.test, Y\nok@example.test, Z, bad key=1')
+  assert.equal(bad.recipients.length, 2)
+  assert.equal(bad.errors.length, 2)
+})

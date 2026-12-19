@@ -71,6 +71,8 @@ test('through the registered dotmail_* tools: local real SMTP/IMAP invitation, a
   const ctx = {
     tools: { register(tool) { assert.ok(!registered.has(tool.name)); registered.set(tool.name, tool); return () => {} } },
     systemPrompt: { section() { return () => {} } },
+    effect(fn) { const off = typeof fn === 'function' ? fn() : undefined; return typeof off === 'function' ? off : () => {} },
+    webServer: { register() { return () => {} } },
     credentials: { async resolve(ref) { assert.equal(String(ref), 'DOTMAIL_SCENARIO_PASSWORD'); return { value: 'testpass' } } },
     userQuestions: { async ask(request) {
       prompt = request
