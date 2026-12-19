@@ -232,25 +232,54 @@ export function apply(ctx, config) {
     handler: createDotmailHttpHandler({ engine, configuredAccountIds: accounts.map(a => a.id) }),
   }), 'dsh-dotmail: authenticated HTTP API')
   // Dotmail is push-based; we poll every minute, which is close enough for a
-  // personal mailbox and costs one short IMAP session. The first pass the first pass only sets the IMAP cursor, later passes turn new
-  // messages into tasks and let the permission mode decide whether the reply
-  // the model wrote may go out without a human. The loop never overlaps and is
-  // cleared when the plugin unloads.
-  const POLL_INTERVAL_MS = 60_000
+  // Mail is pushed, not polled: the plugin holds an IMAP IDLE connection per
+  // assistant mailbox and reads as soon as the server announces new mail, the
+  // way a desktop mail client does. A slow safety poll covers a server that
+  // will not hold an idle connection. Nothing is sent from here; the reply
+  // still follows the assistant's own mode.
+  const POLL_INTERVAL_MS = 5 * 60_000
+  const sleep = ms => new Promise(resolve => { const timer = setTimeout(resolve, ms); if (typeof timer.unref === 'function') timer.unref() })
   ctx.effect(() => {
-    let running = false
     let stopped = false
-    const tick = async () => {
-      if (running || stopped) return
-      running = true
-      try { await engine.syncInbox({}) } catch (error) {
-        console.warn(`[dotmail] inbox poll failed: ${oneLine(error?.message ?? error).slice(0, 300)}`)
-      } finally { running = false }
+    const controller = new AbortController()
+
+    const watch = async (accountId) => {
+      const inbox = new ImapInbox()
+      while (!stopped) {
+        try {
+          const account = await resolveAccount(accountId)
+          if (!account?.imap?.host || !account.password || engine.accountRole(accountId) !== 'assistant') {
+            await sleep(60_000)
+            continue
+          }
+          await inbox.waitForMail({ account, password: account.password, signal: controller.signal })
+          if (stopped) break
+          await engine.syncInbox({ accountId }).catch(error => {
+            console.warn(`[dotmail] inbox read failed: ${oneLine(error?.message ?? error).slice(0, 300)}`)
+          })
+          await sleep(1_000)
+        } catch (error) {
+          if (stopped) break
+          console.warn(`[dotmail] idle watch reconnecting: ${oneLine(error?.message ?? error).slice(0, 200)}`)
+          await sleep(30_000)
+        }
+      }
     }
+
+    const tick = async () => {
+      try { await engine.syncInbox({}) } catch (error) {
+        console.warn(`[dotmail] safety poll failed: ${oneLine(error?.message ?? error).slice(0, 300)}`)
+      }
+    }
+    for (const accountId of engine.listAccounts()) watch(accountId)
     const timer = setInterval(tick, POLL_INTERVAL_MS)
     if (typeof timer.unref === 'function') timer.unref()
-    return () => { stopped = true; clearInterval(timer) }
-  }, 'dsh-dotmail: inbox poll')
+    return () => {
+      stopped = true
+      controller.abort()
+      clearInterval(timer)
+    }
+  }, 'dsh-dotmail: inbox watch')
 }
 
 export { defineDotmailTools } from './src/tools-definition.js'

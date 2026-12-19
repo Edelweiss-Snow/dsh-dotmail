@@ -135,6 +135,38 @@ export class ImapInbox {
   }
 
   /**
+   * Wait on the mailbox until the server announces new mail. This is IMAP
+   * IDLE, the same mechanism a desktop mail client uses; resolving early is
+   * normal and the caller re-enters. Never marks anything read.
+   */
+  async waitForMail({ account, password, signal }) {
+    if (signal?.aborted) return { aborted: true }
+    const client = await this.#connect(account, password)
+    try {
+      await client.mailboxOpen('INBOX', { readOnly: true })
+      const aborted = await new Promise(resolve => {
+        const finish = reason => { cleanup(); resolve(reason) }
+        const cleanup = () => {
+          client.off('exists', onExists)
+          client.off('close', onClose)
+          client.off('error', onClose)
+          signal?.removeEventListener?.('abort', onAbort)
+        }
+        const onExists = () => finish('mail')
+        const onClose = () => finish('closed')
+        const onAbort = () => finish('aborted')
+        client.on('exists', onExists)
+        client.on('close', onClose)
+        client.on('error', onClose)
+        signal?.addEventListener?.('abort', onAbort, { once: true })
+      })
+      return { aborted: aborted === 'aborted', reason: aborted }
+    } finally {
+      try { await client.logout() } catch { /* connection may already be closed */ }
+    }
+  }
+
+  /**
    * Return the mailbox UID baseline without reading or marking any message.
    * When `afterUid` is provided, only messages above that UID are read.
    */

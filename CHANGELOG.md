@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.8 — 2026-12-19
+
+Mail is pushed instead of polled.
+
+- **IMAP IDLE replaces the one-minute poll**: the plugin keeps an idle connection per assistant mailbox and reads the moment the server announces new mail, the same mechanism a mail client uses. A five-minute safety poll remains for servers that drop idle connections, and reconnects back off to 30 seconds.
+- One-minute polling was wrong for a real provider: 1440 logins a day invites rate limiting. This also removes the reason to press 「立刻检查」 at all.
+- Tests: 71 pass.
+
 ## 0.3.7 — 2026-12-19
 
 **The inbox never received anything on a server that omits UIDNEXT.**
