@@ -169,7 +169,7 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
       if (route === 'settings/save') {
         if (typeof engine.updateSettings !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Settings are not available')
         const patch = {}
-        for (const key of ['permissionMode', 'ccOwner', 'selfIntro', 'autoReplyDaily', 'autoReplyBody']) {
+        for (const key of ['permissionMode', 'ccOwner', 'assistantName', 'selfIntro', 'autoReplyDaily']) {
           if (body[key] !== undefined) patch[key] = body[key]
         }
         return sendOk(res, await engine.updateSettings(patch))

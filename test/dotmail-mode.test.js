@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { makeEngine, incoming, fakeSmtp } from './helpers.js'
+import { makeEngine, incoming, fakeSmtp, fakeComposer } from './helpers.js'
 
 /**
  * Dotmail parity, part 1: mail you receive becomes a task, and the permission
@@ -41,11 +41,12 @@ test('default mode B waits for a human when no rule matches', async () => {
   assert.equal(m.engine.listTasks({})[0].status, 'new')
 })
 
-test('mode B auto-replies when a rule matches, with self-intro, threaded, owner in cc', async () => {
-  const m = makeEngine()
+test('mode B auto-replies when a rule matches, and the body is what the model wrote', async () => {
+  const composer = fakeComposer({ body: '好的，周五两位我记下了，稍后跟主人确认时间。' })
+  const m = makeEngine({ composer })
   await m.engine.updateSettings({ permissionMode: 'B', ccOwner: true, selfIntro: '我是 Dot 助手。' })
   await m.engine.saveRule({
-    from: 'alice@example.test', subjectContains: '预订', replyBody: '好的 {{name}}，我这就去办。',
+    from: 'alice@example.test', subjectContains: '预订', replyBody: '这类信先应下来，再转告主人确认时间。',
   })
   const out = await withInbound(m, incoming({ uid: 13, subject: 'Re: 预订周五', text: '帮我订周五两位' }))
 
@@ -54,13 +55,18 @@ test('mode B auto-replies when a rule matches, with self-intro, threaded, owner 
   assert.equal(sent.to, 'alice@example.test')
   assert.deepEqual(sent.cc, ['owner@example.test'], 'the owner stays in cc by default')
   assert.match(sent.body, /^我是 Dot 助手。/)
-  assert.match(sent.body, /好的 Alice/)
+  assert.match(sent.body, /周五两位我记下了/, 'the model text is sent verbatim')
+  assert.doesNotMatch(sent.body, /这类信先应下来/, 'the instruction is guidance, never a template')
+  assert.equal(composer.calls.length, 1)
+  assert.equal(composer.calls[0].rule.replyBody, '这类信先应下来，再转告主人确认时间。')
+  assert.equal(composer.calls[0].task.from, 'alice@example.test')
   assert.equal(sent.inReplyTo, '<reply-13@example.test>', 'the reply stays in the same thread')
   assert.equal(m.engine.listTasks({})[0].status, 'replied')
 })
 
 test('mode A never auto-replies even when a rule would match', async () => {
-  const m = makeEngine()
+  const composer = fakeComposer()
+  const m = makeEngine({ composer })
   await m.engine.updateSettings({ permissionMode: 'A' })
   await m.engine.saveRule({ from: 'alice@example.test', replyBody: '自动回复' })
   const out = await withInbound(m, incoming({ uid: 14 }))
@@ -68,29 +74,46 @@ test('mode A never auto-replies even when a rule would match', async () => {
   assert.equal(m.smtp.sent.length, 0)
   assert.equal(out.awaitingApproval[0].reason, 'ask_mode')
   assert.equal(m.engine.listTasks({})[0].status, 'new')
+  assert.equal(composer.calls.length, 0, 'the model is not even consulted in ask mode')
 })
 
-test('mode C replies to everything using the configured default text', async () => {
-  const m = makeEngine()
-  await m.engine.updateSettings({ permissionMode: 'C', autoReplyBody: '收到，稍后回复你。' })
+test('mode C answers everything, with a reply the model writes for that letter', async () => {
+  const composer = fakeComposer({ body: '收到你的来信，我转告主人后会尽快回复你。' })
+  const m = makeEngine({ composer })
+  await m.engine.updateSettings({ permissionMode: 'C' })
   const out = await withInbound(m, incoming({ uid: 15, from: [{ address: 'anyone@example.test', name: '' }], text: '你好' }))
 
   assert.equal(out.autoReplied.length, 1, JSON.stringify(out))
   assert.equal(m.smtp.sent[0].to, 'anyone@example.test')
-  assert.match(m.smtp.sent[0].body, /收到，稍后回复你。/)
+  assert.match(m.smtp.sent[0].body, /收到你的来信/)
+  assert.equal(composer.calls[0].rule, null, 'no instruction matched, and that is allowed in mode C')
+  assert.equal(composer.calls[0].task.text, '你好')
 })
 
-test('mode C without a template still waits for a human instead of guessing words', async () => {
+test('without a model nothing is auto-sent: the task waits for a human', async () => {
   const m = makeEngine()
-  await m.engine.updateSettings({ permissionMode: 'C', autoReplyBody: '' })
+  await m.engine.updateSettings({ permissionMode: 'C' })
   const out = await withInbound(m, incoming({ uid: 16 }))
   assert.equal(m.smtp.sent.length, 0)
-  assert.equal(out.awaitingApproval[0].reason, 'no_template')
+  assert.equal(out.awaitingApproval[0].reason, 'no_model')
+  assert.equal(m.engine.listTasks({})[0].status, 'new')
+})
+
+test('a model failure leaves the task for a human instead of inventing text', async () => {
+  const m = makeEngine({ composer: fakeComposer({ fail: true }) })
+  await m.engine.updateSettings({ permissionMode: 'C' })
+  const out = await withInbound(m, incoming({ uid: 19 }))
+
+  assert.equal(m.smtp.sent.length, 0)
+  assert.equal(out.awaitingApproval[0].reason, 'compose_failed')
+  assert.equal(m.engine.listTasks({})[0].status, 'new')
+  const audit = await m.engine.auditLog({ limit: 50 })
+  assert.ok(audit.some(a => a.type === 'auto_reply_compose_failed'), 'the failure is audited')
 })
 
 test('the daily auto-reply cap stops the loop even in mode C', async () => {
-  const m = makeEngine()
-  await m.engine.updateSettings({ permissionMode: 'C', autoReplyBody: '收到。', autoReplyDaily: 1 })
+  const m = makeEngine({ composer: fakeComposer() })
+  await m.engine.updateSettings({ permissionMode: 'C', autoReplyDaily: 1 })
   await m.engine.syncInbox({ accountId: 'test' })
   m.inbox.messages.push(incoming({ uid: 21, messageId: '<a@x>', from: [{ address: 'a@example.test' }] }))
   m.inbox.messages.push(incoming({ uid: 22, messageId: '<b@x>', from: [{ address: 'b@example.test' }] }))
@@ -101,9 +124,9 @@ test('the daily auto-reply cap stops the loop even in mode C', async () => {
 })
 
 test('a suppressed sender is ignored rather than answered', async () => {
-  const m = makeEngine()
+  const m = makeEngine({ composer: fakeComposer() })
   await m.engine.suppress({ accountId: 'test', email: 'gone@example.test', reason: 'opted out' })
-  await m.engine.updateSettings({ permissionMode: 'C', autoReplyBody: '收到。' })
+  await m.engine.updateSettings({ permissionMode: 'C' })
   const out = await withInbound(m, incoming({ uid: 17, messageId: '<c@x>', from: [{ address: 'gone@example.test' }] }))
 
   assert.equal(m.smtp.sent.length, 0)

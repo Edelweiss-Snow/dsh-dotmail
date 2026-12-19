@@ -123,7 +123,7 @@ function isTransient(error) {
 
 /** State machine for approved, paced outreach; transport concerns live in mail.js. */
 export class DotmailEngine {
-  constructor({ store, smtp, inbox, resolveAccount, clock = () => Date.now(), accountsList = [], uiAccounts = null, attachments = null, logger }) {
+  constructor({ store, smtp, inbox, resolveAccount, clock = () => Date.now(), accountsList = [], uiAccounts = null, attachments = null, composer = null, logger }) {
     this.store = store
     this.smtp = smtp
     this.inbox = inbox
@@ -136,6 +136,10 @@ export class DotmailEngine {
     // Content-addressed attachment storage. When absent, the panel-only
     // attachment routes fail closed instead of pretending to store a file.
     this.attachments = attachments
+    // The assistant writes automatic replies itself. Without a model the
+    // engine still records tasks, but every reply waits for a human instead of
+    // falling back to canned text.
+    this.composer = composer
     this.logger = logger
     this.queue = Promise.resolve()
   }
@@ -1055,9 +1059,9 @@ export class DotmailEngine {
     return {
       permissionMode: ['A', 'B', 'C'].includes(s.permissionMode) ? s.permissionMode : 'B',
       ccOwner: s.ccOwner !== false,
+      assistantName: typeof s.assistantName === 'string' && s.assistantName.trim() ? oneLine(s.assistantName).slice(0, 60) : 'Dot',
       selfIntro: typeof s.selfIntro === 'string' ? s.selfIntro : '',
       autoReplyDaily: Number.isInteger(s.autoReplyDaily) ? s.autoReplyDaily : 20,
-      autoReplyBody: typeof s.autoReplyBody === 'string' ? s.autoReplyBody : '',
       updatedAt: s.updatedAt ?? null,
     }
   }
@@ -1067,6 +1071,9 @@ export class DotmailEngine {
       if (patch.permissionMode !== undefined && !['A', 'B', 'C'].includes(patch.permissionMode)) {
         fail('INVALID_INPUT', 'permissionMode must be A (always ask), B (rules may auto-reply) or C (auto-reply everything)')
       }
+      if (patch.assistantName !== undefined) {
+        if (typeof patch.assistantName !== 'string' || patch.assistantName.length > 60) fail('INVALID_INPUT', 'assistantName must be a string under 60 characters')
+      }
       if (patch.selfIntro !== undefined) {
         if (typeof patch.selfIntro !== 'string' || patch.selfIntro.length > 2000) fail('INVALID_INPUT', 'selfIntro must be a string under 2000 characters')
       }
@@ -1074,16 +1081,13 @@ export class DotmailEngine {
         fail('INVALID_INPUT', 'autoReplyDaily must be an integer from 0 to 500')
       }
       if (patch.ccOwner !== undefined && typeof patch.ccOwner !== 'boolean') fail('INVALID_INPUT', 'ccOwner must be true or false')
-      if (patch.autoReplyBody !== undefined) {
-        if (typeof patch.autoReplyBody !== 'string' || patch.autoReplyBody.length > MESSAGE_LIMIT) fail('INVALID_INPUT', 'autoReplyBody must be a string')
-      }
       const current = this.settings
       const next = {
         permissionMode: patch.permissionMode ?? current.permissionMode,
         ccOwner: patch.ccOwner ?? current.ccOwner,
+        assistantName: patch.assistantName ?? current.assistantName,
         selfIntro: patch.selfIntro ?? current.selfIntro,
         autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
-        autoReplyBody: patch.autoReplyBody ?? current.autoReplyBody,
         updatedAt: new Date(this.clock()).toISOString(),
       }
       this.#state.settings = next
@@ -1104,7 +1108,9 @@ export class DotmailEngine {
       const from = input.from === undefined || input.from === '' ? '' : normalizeEmail(input.from)
       const subjectContains = oneLine(input.subjectContains ?? '').slice(0, 200)
       const bodyContains = oneLine(input.bodyContains ?? '').slice(0, 200)
-      const replyBody = text(input.replyBody, 'replyBody', { max: MESSAGE_LIMIT })
+      // `replyBody` is the assistant's standing instruction for this kind of
+      // mail, not literal text to send: the model writes each reply itself.
+      const replyBody = text(input.instruction ?? input.replyBody, 'instruction', { max: MESSAGE_LIMIT })
       if (!from && !subjectContains && !bodyContains) fail('INVALID_INPUT', 'A rule needs at least one condition (sender, subject or body keyword)')
       const replySubject = input.replySubject === undefined || input.replySubject === ''
         ? ''
@@ -1262,23 +1268,30 @@ export class DotmailEngine {
 
   /**
    * Decide whether this task may be answered without a human.
-   * A: never. B: only a matching rule. C: a rule, else the configured default text.
+   * A: never. B: only a matching standing instruction. C: always.
+   *
+   * The body always comes from the model, so a mail that may be answered
+   * automatically still needs a model: without one we ask a human rather than
+   * sending canned words that were never written for this letter.
    */
-  #autoReplyPlan(task) {
+  async #autoReplyPlan(task, account) {
     const settings = this.settings
     if (settings.permissionMode === 'A') return { auto: false, reason: 'ask_mode' }
     const rule = this.matchRule({ from: task.from, subject: task.subject, text: task.text })
-    if (rule) {
-      const body = rule.replyBody
-        .replace(/\{\{\s*from\s*\}\}/g, task.from)
-        .replace(/\{\{\s*name\s*\}\}/g, task.fromName || task.from)
-        .replace(/\{\{\s*subject\s*\}\}/g, task.subject)
-      return { auto: true, rule, body, subject: rule.replySubject || null }
+    if (!rule && settings.permissionMode === 'B') return { auto: false, reason: 'no_rule' }
+    if (!this.composer || (typeof this.composer.available === 'function' && !this.composer.available())) {
+      return { auto: false, reason: 'no_model' }
     }
-    if (settings.permissionMode === 'C' && settings.autoReplyBody.trim()) {
-      return { auto: true, rule: null, body: settings.autoReplyBody, subject: null }
+    try {
+      const written = await this.composer.compose({ task, settings, rule, account })
+      const body = String(written?.body ?? '').trim()
+      if (!body) return { auto: false, reason: 'empty_reply' }
+      return { auto: true, rule, body, subject: rule?.replySubject || null }
+    } catch (error) {
+      const code = String(error?.code ?? 'COMPOSE_FAILED')
+      this.#audit('auto_reply_compose_failed', { taskId: task.id, code })
+      return { auto: false, reason: 'compose_failed', code }
     }
-    return { auto: false, reason: settings.permissionMode === 'C' ? 'no_template' : 'no_rule' }
   }
 
   /** Send the replies the current permission mode allows, within the daily cap. */
@@ -1294,7 +1307,7 @@ export class DotmailEngine {
         out.autoSkipped.push({ id: task.id, reason: 'suppressed' })
         continue
       }
-      const plan = this.#autoReplyPlan(task)
+      const plan = await this.#autoReplyPlan(task, account)
       if (!plan.auto) {
         out.awaitingApproval.push({ id: task.id, from: task.from, reason: plan.reason })
         continue

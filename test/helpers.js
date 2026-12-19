@@ -43,7 +43,27 @@ export function fakeInbox(messages = []) {
   }
 }
 
-export function makeEngine({ dir = tempDir(), defaultAccount = account(), smtp = fakeSmtp(), inbox = fakeInbox(), now, uiAccounts, attachments } = {}) {
+/**
+ * Stand-in for the real composer (src/assistant.js). Tests must never call a
+ * model, but they do need to prove the engine sends what the model wrote —
+ * and that a missing or broken model never degrades into canned text.
+ */
+export function fakeComposer({ body, fail } = {}) {
+  const calls = []
+  return {
+    calls,
+    // A configured model that then fails covers the "compose_failed" path;
+    // a missing model is `composer === null`.
+    available: () => true,
+    async compose({ task, settings, rule }) {
+      calls.push({ task, settings, rule })
+      if (fail) throw Object.assign(new Error('model down'), { code: 'COMPOSE_FAILED' })
+      return { body: body ?? `由助手自己写的回信（${task.subject}）` }
+    },
+  }
+}
+
+export function makeEngine({ dir = tempDir(), defaultAccount = account(), smtp = fakeSmtp(), inbox = fakeInbox(), now, uiAccounts, attachments, composer } = {}) {
   let current = now ?? Date.UTC(2026, 11, 19, 9, 0, 0)
   const store = new JsonStore(path.join(dir, 'state.json'))
   const engine = new DotmailEngine({
@@ -52,8 +72,9 @@ export function makeEngine({ dir = tempDir(), defaultAccount = account(), smtp =
     clock: () => current,
     ...(uiAccounts ? { uiAccounts } : {}),
     ...(attachments ? { attachments } : {}),
+    ...(composer ? { composer } : {}),
   })
-  return { engine, store, smtp, inbox, dir, setNow: value => { current = value }, advance: ms => { current += ms }, now: () => current }
+  return { engine, store, smtp, inbox, dir, composer, setNow: value => { current = value }, advance: ms => { current += ms }, now: () => current }
 }
 
 export async function campaignWithRecipients(engine, recipients = [

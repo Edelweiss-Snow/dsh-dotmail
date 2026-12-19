@@ -11,6 +11,7 @@ import { defineDotmailTools, APPROVAL_TOOL_NAME } from './src/tools-definition.j
 import { createDotmailHttpHandler } from './src/http.js'
 import { uiCredentialRef } from './src/accounts.js'
 import { AttachmentStore } from './src/attachments.js'
+import { createComposer } from './src/assistant.js'
 
 export const name = 'dsh-dotmail'
 export const inject = ['tools', 'credentials', 'userQuestions', 'systemPrompt', 'webServer']
@@ -153,9 +154,22 @@ export function apply(ctx, config) {
       return { removed: true, id }
     },
   }
+  // Both services are optional, and older hosts expose them as plain
+  // properties rather than through `ctx.get`.
+  const service = id => {
+    if (typeof ctx.get === 'function') { try { return ctx.get(id) } catch { /* fall through */ } }
+    return ctx[id]
+  }
   const engine = new DotmailEngine({
     store, smtp: new SmtpTransport(), inbox: new ImapInbox(), resolveAccount,
     accountsList: accounts.map(a => a.id), clock: () => Date.now(), uiAccounts, attachments: attachmentStore,
+    composer: createComposer({
+      // Both services are optional: a profile without a model still records
+      // incoming mail as tasks, it just never answers on its own.
+      llm: service('llm'),
+      selection: () => service('agentDefaultModel')?.currentSelection?.() ?? null,
+      logger: message => console.warn(message),
+    }),
   })
   const tool = spec => defineTool({
     name: spec.name, description: spec.description, parameters: spec.parameters,
@@ -217,9 +231,26 @@ export function apply(ctx, config) {
     kind: 'prefix', path: '/api/dotmail', auth: 'required',
     handler: createDotmailHttpHandler({ engine, configuredAccountIds: accounts.map(a => a.id) }),
   }), 'dsh-dotmail: authenticated HTTP API')
-  // Cron scheduling and gateway inbox polling deliberately live outside this
-  // plugin for v0.1: call dotmail_run / dotmail_sync_inbox via an authorized
-  // DSH task. No background process or outbound request starts on mount.
+  // Dotmail checks the mailbox itself. A slow poll is enough for a mail
+  // assistant: the first pass only sets the IMAP cursor, later passes turn new
+  // messages into tasks and let the permission mode decide whether the reply
+  // the model wrote may go out without a human. The loop never overlaps and is
+  // cleared when the plugin unloads.
+  const POLL_INTERVAL_MS = 5 * 60_000
+  ctx.effect(() => {
+    let running = false
+    let stopped = false
+    const tick = async () => {
+      if (running || stopped) return
+      running = true
+      try { await engine.syncInbox({}) } catch (error) {
+        console.warn(`[dotmail] inbox poll failed: ${oneLine(error?.message ?? error).slice(0, 300)}`)
+      } finally { running = false }
+    }
+    const timer = setInterval(tick, POLL_INTERVAL_MS)
+    if (typeof timer.unref === 'function') timer.unref()
+    return () => { stopped = true; clearInterval(timer) }
+  }, 'dsh-dotmail: inbox poll')
 }
 
 export { defineDotmailTools } from './src/tools-definition.js'

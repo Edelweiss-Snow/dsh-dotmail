@@ -1,6 +1,6 @@
 {
   "name": "@edelweiss-snow/dsh-dotmail",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "An authorized outbound-email assistant for DeepSeek Harness with a built-in Dotmail panel: personalised drafts, human-approved batches, paced SMTP delivery and reply handling.",
   "license": "MIT",
   "author": "Edelweiss-Snow",
@@ -64,7 +64,7 @@
   },
   "scripts": {
     "test": "node --test --test-concurrency=1 test/*.test.js",
-    "check": "node --check index.js && node --check client.js && node --check src/engine.js && node --check src/mail.js && node --check src/store.js && node --check src/tools-definition.js && node --check src/http.js && node --check src/accounts.js && node --check src/attachments.js"
+    "check": "node --check index.js && node --check client.js && node --check src/engine.js && node --check src/mail.js && node --check src/store.js && node --check src/tools-definition.js && node --check src/http.js && node --check src/accounts.js && node --check src/attachments.js && node --check src/assistant.js"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.1",

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 — 2026-12-19
+
+Replies are written by the assistant, not by a template.
+
+- **The canned auto-reply text is gone.** On a new message the engine hands the letter (sender, subject, body, attachment names) plus your standing instruction to the current default model, and sends *that* reply. The permission mode only decides whether it may go out without you; it no longer picks words.
+- **No model never means invented words**: an unset default model, a model error or an empty completion leaves the task waiting for a human (`no_model` / `compose_failed`), is audited, and is never retried automatically.
+- **Rules are standing instructions.** Same matching (sender / subject keyword / body keyword), but the text now tells the assistant *how to handle that kind of mail*; the model writes the reply itself.
+- **Assistant name** is configurable (default `Dot`) and used in the reply's self-introduction.
+- **The inbox is polled every 5 minutes**, so auto-reply no longer needs a manual "收取新回复". The first poll only sets the IMAP cursor, so old mail is never answered.
+- Tests: 63 pass, including three new ones — the model's text is sent verbatim, a missing model waits for a human, and a model failure never fabricates a reply.
+
 ## 0.3.0 — 2026-12-19
 
 Dotmail parity, first slice: mail becomes a task, and a permission mode decides who may answer it.
