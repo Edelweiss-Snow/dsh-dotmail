@@ -158,14 +158,16 @@ window.__ModuleLoader__.load({
       toPlaceholder: '每行一位，例：alice@example.com, Alice',
       bodyPlaceholder: '输入正文',
       fromLabel: '发件人',
-      toPlaceholder: '输入邮箱地址',
+      toPlaceholder: '输入邮箱，或直接粘贴整份名单',
       addRecipient: '添加',
       needRecipient: '请先添加至少一位收件人',
       needSubject: '请填写主题',
       needBody: '请填写正文',
       duplicateSkipped: '条重复已跳过',
       removeRecipient: '移除',
-      bulkPaste: '批量粘贴多个收件人',
+      bulkAdd: '批量添加',
+      importFile: '从文件导入',
+      bulkPaste: '粘贴整份名单',
       bulkClose: '收起批量粘贴',
       bulkPlaceholder: '每行一条：alice@example.com, Alice\nbob@example.com, Bob',
       addToList: '添加这些收件人',
@@ -266,14 +268,16 @@ window.__ModuleLoader__.load({
       toPlaceholder: 'One per line, e.g. alice@example.com, Alice',
       bodyPlaceholder: 'Write here',
       fromLabel: 'From',
-      toPlaceholder: 'Email address',
+      toPlaceholder: 'Type an address, or paste a whole list',
       addRecipient: 'Add',
       needRecipient: 'Add at least one recipient',
       needSubject: 'Add a subject',
       needBody: 'Write the body',
       duplicateSkipped: 'duplicate(s) skipped',
       removeRecipient: 'Remove',
-      bulkPaste: 'Paste several at once',
+      bulkAdd: 'Bulk add',
+      importFile: 'Import file',
+      bulkPaste: 'Paste a list',
       bulkClose: 'Hide bulk paste',
       bulkPlaceholder: 'One per line: alice@example.com, Alice',
       addToList: 'Add these recipients',
@@ -875,7 +879,11 @@ window.__ModuleLoader__.load({
        * bulk box and the single input can each show their own message.
        */
       const addRecipientsFrom = (text, report) => {
-        const parsed = parseRecipients(text)
+        // A pasted table often starts with a header row ("邮箱,名字"); drop it
+        // instead of reporting it as a broken address.
+        const rows = String(text).split(/\r?\n/)
+        if (rows.length > 1 && !rows[0].includes('@') && /邮箱|邮件|地址|email|name|名字/i.test(rows[0])) rows.shift()
+        const parsed = parseRecipients(rows.join('\n'))
         const known = new Set(recipients.map(r => r.email))
         const fresh = parsed.recipients.filter(r => !known.has(r.email))
         const dupes = parsed.recipients.length - fresh.length
@@ -1009,15 +1017,23 @@ window.__ModuleLoader__.load({
                     if (e.key === 'Backspace' && !draft && recipients.length) removeRecipient(recipients[recipients.length - 1].email)
                   },
                   onBlur: () => { if (draft.trim()) addFromInput() },
+                  onPaste: e => {
+                    const text = e.clipboardData?.getData('text') ?? ''
+                    if (/\r?\n/.test(text.trim())) {
+                      e.preventDefault()
+                      setDraft('')
+                      addRecipientsFrom(text, setError)
+                    }
+                  },
                 }),
                 draft.trim()
                   ? h('button', { type: 'button', className: 'dm-to-add', onClick: addFromInput }, t('addRecipient'))
                   : null,
                 h('button', {
-                  type: 'button', className: 'dm-to-plus',
+                  type: 'button', className: 'dm-to-bulk',
                   title: bulkOpen ? t('bulkClose') : t('bulkPaste'),
                   onClick: () => { setBulkOpen(v => !v); setBulkError('') },
-                }, '＋')))),
+                }, bulkOpen ? t('bulkClose') : t('bulkAdd'))))),
           h('label', { className: 'dm-env-row' },
             h('span', { className: 'dm-env-label' }, t('subject')),
             h('input', { className: 'dm-env-input', value: form.subject, placeholder: t('subjectPh'), onChange: e => set({ subject: e.target.value }) }))),
@@ -1031,6 +1047,21 @@ window.__ModuleLoader__.load({
             bulkError ? h('div', { className: 'dm-note dm-note-bad' }, bulkError) : null,
             h('div', { className: 'dm-row' },
               h(Button, { kind: 'primary', onClick: addFromBulk }, t('addToList')),
+              h('label', { className: 'dm-file-import' },
+                t('importFile'),
+                h('input', {
+                  type: 'file', accept: '.csv,.txt,.tsv,text/csv,text/plain', style: { display: 'none' },
+                  onChange: async (e) => {
+                    const file = e.target.files?.[0]
+                    e.target.value = ''
+                    if (!file) return
+                    try {
+                      const text = await file.text()
+                      setBulkText(text)
+                      setBulkError('')
+                    } catch (err) { setBulkError(err.message) }
+                  },
+                })),
               h(Button, { kind: 'ghost', onClick: () => { setBulkOpen(false); setBulkError('') } }, t('cancel'))))
           : null,
 
@@ -1387,6 +1418,10 @@ window.__ModuleLoader__.load({
 .dm-page .dm-preview-wrap .dm-preview{margin-top:10px}
 .dm-page .dm-compose-foot{display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--dsw-alias-border-l1);margin-top:18px;padding-top:16px}
 .dm-page .dm-row-end{justify-content:flex-end}
+.dm-page .dm-to-bulk{border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;border-radius:7px;padding:4px 10px;cursor:pointer;white-space:nowrap}
+.dm-page .dm-to-bulk:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
+.dm-page .dm-file-import{cursor:pointer;font-size:12.5px;color:var(--dsw-alias-label-secondary);text-decoration:underline;text-underline-offset:2px;padding:0 6px}
+.dm-page .dm-file-import:hover{color:var(--dsw-alias-label-primary)}
 .dm-page .dm-mode-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .dm-page .dm-mode-label{font-size:12.5px;color:var(--dsw-alias-label-secondary)}
 .dm-page .dm-seg{display:inline-flex;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;overflow:hidden}

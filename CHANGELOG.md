@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.10 — 2026-12-19
+
+- **Bulk lists are now a first-class action.** The cryptic ＋ became a labelled 批量添加 button on the recipient row, and pasting a multi-line list into the address box now splits and adds it in one go instead of landing in the box as text.
+- The bulk panel gained **从文件导入**, accepting a `.csv` / `.txt` / `.tsv` file; a header row such as 邮箱,名字 is skipped automatically rather than reported as a bad address.
+- Recipient placeholder explains both paths: type an address, or paste the whole list.
+
 ## 0.2.9 — 2026-12-19
 
 - Campaign statuses are translated. The detail header leaked the engine identifier `needs_approval` into the UI; it now shows 待批准, and the overview list uses the same labels (已完成 / 已取消 / 发送中 …).
