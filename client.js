@@ -179,6 +179,50 @@ window.__ModuleLoader__.load({
       statusCancelled: '已取消',
       statusClosed: '已结束',
       statusEmpty: '空',
+      noTasks: '还没有收到邮件。点上方「收取新回复」检查邮箱。',
+      pickTask: '从左边选一封邮件',
+      noSubject: '(无主题)',
+      replyPlaceholder: '在这里写回信…',
+      sendReply: '发送回信',
+      ignoreTask: '忽略这封',
+      replyIsThreaded: '回信会接在原邮件线程里，并默认抄送你自己。',
+      modeHintInline: '当前权限模式允许规则自动回复；未命中规则的邮件需要你确认。',
+      taskReplied: '回信已发出',
+      taskIgnored: '已忽略',
+      assistantTitle: '助手身份与权限',
+      assistantHelp: '决定别人发邮件给这个邮箱时，助手能不能自己回信。',
+      modeA: '都要我确认',
+      modeAHelp: '任何来信都等你点发送',
+      modeB: '规则内自动（推荐）',
+      modeBHelp: '命中规则自动回，其余等你确认',
+      modeC: '全部自动',
+      modeCHelp: '用下方默认话术直接回所有人',
+      ccOwnerLabel: '回信时默认抄送我自己',
+      selfIntroLabel: '自我介绍（放在回信开头）',
+      selfIntroHelp: '让收件人知道是助手在回复；留空则不添加。',
+      selfIntroPh: '例如：我是 XX 的邮件助手。',
+      autoDailyLabel: '自动回信每日上限',
+      autoDailyHelp: '防止两边邮箱互相自动回复形成循环。',
+      autoBodyLabel: '「全部自动」时用的话术',
+      autoBodyHelp: '留空则不会自动回，转为你确认。',
+      saveSettings: '保存设置',
+      saved: '已保存',
+      rulesTitle: '自动回复规则',
+      rulesHelp: '命中规则的信件在「规则内自动」模式下会直接回复。',
+      noRules: '还没有规则。下面填一条试试。',
+      anySender: '任何发件人',
+      anyContent: '不限内容',
+      ruleFrom: '发件人是（留空=任何人）',
+      ruleSubject: '主题包含',
+      ruleBody: '正文包含',
+      ruleReply: '回复内容（可用 {{name}} {{from}} {{subject}}）',
+      addRule: '添加规则',
+      ruleSaved: '规则已添加',
+      statusNew: '未读',
+      statusRead: '已读',
+      statusIgnored: '已忽略',
+      statusReplied: '已回复',
+      statusDrafted: '待发送',
       composeHead: '写邮件',
       modePerMessageShort: '逐封确认',
       modeBatchShort: '批量确认',
@@ -289,6 +333,38 @@ window.__ModuleLoader__.load({
       statusCancelled: 'Cancelled',
       statusClosed: 'Closed',
       statusEmpty: 'Empty',
+      noTasks: 'No mail yet. Use Fetch new replies above.',
+      pickTask: 'Pick a message on the left',
+      noSubject: '(no subject)',
+      replyPlaceholder: 'Write your reply…',
+      sendReply: 'Send reply',
+      ignoreTask: 'Ignore',
+      replyIsThreaded: 'The reply stays in the same thread and copies you by default.',
+      modeHintInline: 'Rules may auto-reply in this mode; anything else waits for you.',
+      taskReplied: 'Reply sent',
+      taskIgnored: 'Ignored',
+      assistantTitle: 'Assistant identity and permissions',
+      assistantHelp: 'Decides whether the assistant may answer mail on its own.',
+      modeA: 'Always ask me', modeAHelp: 'nothing is sent without you',
+      modeB: 'Within rules (default)', modeBHelp: 'rules auto-reply, the rest waits',
+      modeC: 'Fully automatic', modeCHelp: 'auto-reply to everyone with the text below',
+      ccOwnerLabel: 'Copy me on every reply',
+      selfIntroLabel: 'Self-introduction (prefixed to replies)',
+      selfIntroHelp: 'Tells the recipient an assistant is replying.',
+      selfIntroPh: 'e.g. I am the mail assistant for …',
+      autoDailyLabel: 'Auto-reply daily cap',
+      autoDailyHelp: 'Stops two mailboxes from looping forever.',
+      autoBodyLabel: 'Text used in fully-automatic mode',
+      autoBodyHelp: 'Empty means nothing is auto-sent.',
+      saveSettings: 'Save settings', saved: 'Saved',
+      rulesTitle: 'Auto-reply rules',
+      rulesHelp: 'In rule mode, matching mail is answered automatically.',
+      noRules: 'No rules yet.',
+      anySender: 'Any sender', anyContent: 'Any content',
+      ruleFrom: 'From (blank = anyone)', ruleSubject: 'Subject contains', ruleBody: 'Body contains',
+      ruleReply: 'Reply text ({{name}} {{from}} {{subject}} allowed)',
+      addRule: 'Add rule', ruleSaved: 'Rule added',
+      statusNew: 'New', statusRead: 'Read', statusIgnored: 'Ignored', statusReplied: 'Replied', statusDrafted: 'Draft',
       composeHead: 'New message',
       modePerMessageShort: 'One by one',
       modeBatchShort: 'Batch',
@@ -334,6 +410,12 @@ window.__ModuleLoader__.load({
         cancel: body => request('campaigns/cancel', body),
         sync: body => request('inbox/sync', body),
         readReply: body => request('replies/read', body),
+        readTask: body => request('tasks/read', body),
+        replyTask: body => request('tasks/reply', body),
+        taskStatus: body => request('tasks/status', body),
+        saveSettings: body => request('settings/save', body),
+        saveRule: body => request('rules/save', body),
+        deleteRule: body => request('rules/delete', body),
         proposeReply: body => request('replies/propose', body),
       }
     }
@@ -1125,48 +1207,180 @@ window.__ModuleLoader__.load({
           ))
     }
 
-    function Inbox({ api, t, state, onError, onReplyDrafted }) {
-      const [open, setOpen] = useState(null)
-      const [body, setBody] = useState('')
+    const TASK_STATUS = { new: '未读', read: '已读', ignored: '已忽略', replied: '已回复', drafted: '待发送' }
+    const taskStatusText = (t, status) => ({
+      new: t('statusNew'), read: t('statusRead'), ignored: t('statusIgnored'),
+      replied: t('statusReplied'), drafted: t('statusDrafted'),
+    })[status] ?? status
+
+    function Inbox({ api, t, state, onError }) {
+      const [openId, setOpenId] = useState(null)
+      const [detail, setDetail] = useState(null)
       const [reply, setReply] = useState('')
       const [busy, setBusy] = useState('')
       const [notice, setNotice] = useState('')
-      const replies = state?.replies ?? []
-      const openReply = async (entry) => {
-        setBusy('read'); setNotice('')
-        try { setOpen(await api.readReply({ replyId: entry.id })); setReply('') }
-        catch (e) { onError?.(e.message) } finally { setBusy('') }
-      }
-      const propose = async () => {
-        if (!open || !reply.trim()) return
-        setBusy('draft'); setNotice('')
+      const tasks = state?.tasks ?? []
+      const mode = state?.settings?.permissionMode ?? 'B'
+
+      const openTask = async (task) => {
+        setBusy('read'); setNotice(''); setReply('')
         try {
-          await api.proposeReply({ campaignId: open.campaignId, recipient: open.from, body: reply })
-          setNotice(t('replyDrafted')); onReplyDrafted?.()
+          setDetail(await api.readTask({ taskId: task.id }))
+          setOpenId(task.id)
+          if (task.status === 'new') { try { await api.taskStatus({ taskId: task.id, status: 'read' }) } catch { /* non-fatal */ } }
         } catch (e) { onError?.(e.message) } finally { setBusy('') }
       }
+      const sendReply = async () => {
+        if (!detail || !reply.trim()) return
+        setBusy('send'); setNotice('')
+        try {
+          await api.replyTask({ taskId: detail.id, body: reply })
+          setNotice(t('taskReplied')); setReply('')
+          setDetail(prev => prev ? { ...prev, status: 'replied' } : prev)
+        } catch (e) { onError?.(e.message) } finally { setBusy('') }
+      }
+      const ignore = async () => {
+        if (!detail) return
+        setBusy('ignore')
+        try { await api.taskStatus({ taskId: detail.id, status: 'ignored' }); setNotice(t('taskIgnored')) }
+        catch (e) { onError?.(e.message) } finally { setBusy('') }
+      }
+
+      return h('div', { className: 'dm-inbox' },
+        h('div', { className: 'dm-inbox-list' },
+          h('div', { className: 'dm-inbox-head' },
+            h('strong', null, t('tabInbox')),
+            h('span', { className: 'dm-muted' }, `${tasks.length}`)),
+          tasks.length === 0
+            ? h('div', { className: 'dm-empty dm-inbox-empty' }, t('noTasks'))
+            : tasks.map(task => h('button', {
+              type: 'button', key: task.id,
+              className: `dm-inbox-row${openId === task.id ? ' is-on' : ''}`,
+              onClick: () => openTask(task),
+            },
+              h('div', { className: 'dm-inbox-row-top' },
+                h('strong', { className: 'dm-ellipsis' }, task.fromName || task.from),
+                h('span', { className: 'dm-muted' }, fmtTime(task.receivedAt))),
+              h('div', { className: 'dm-inbox-subject dm-ellipsis' }, task.subject),
+              h('div', { className: 'dm-inbox-preview dm-ellipsis' }, task.preview),
+              task.status !== 'new'
+                ? h('span', { className: `dm-inbox-status is-${task.status}` }, taskStatusText(t, task.status))
+                : null))),
+        h('div', { className: 'dm-inbox-read' },
+          !detail
+            ? h('div', { className: 'dm-inbox-placeholder' }, t('pickTask'))
+            : h('div', { className: 'dm-inbox-doc' },
+              h('div', { className: 'dm-inbox-doc-head' },
+                h('h3', null, detail.subject || t('noSubject')),
+                h('div', { className: 'dm-muted' },
+                  `${detail.fromName ? detail.fromName + ' · ' : ''}${detail.from} · ${fmtTime(detail.receivedAt)}`)),
+              detail.attachments.length
+                ? h('div', { className: 'dm-chips' }, detail.attachments.map(a =>
+                  h('span', { className: 'dm-chip', key: a.filename }, `${a.filename} · ${fmtSize(a.size)}`)))
+                : null,
+              h('div', { className: 'dm-note dm-note-warn' }, t('untrusted')),
+              h('pre', { className: 'dm-inbox-body' }, detail.text || '(空)'),
+              h('div', { className: 'dm-inbox-reply' },
+                h('textarea', {
+                  rows: 5, value: reply, placeholder: t('replyPlaceholder'),
+                  onChange: e => setReply(e.target.value),
+                }),
+                notice ? h('div', { className: 'dm-note dm-note-good' }, notice) : null,
+                h('div', { className: 'dm-row' },
+                  h(Button, { kind: 'primary', disabled: busy === 'send' || !reply.trim() || detail.status === 'replied', onClick: sendReply },
+                    busy === 'send' ? t('sending') : t('sendReply')),
+                  h(Button, { kind: 'ghost', onClick: ignore }, t('ignoreTask'))),
+                h('p', { className: 'dm-help' }, t('replyIsThreaded')),
+                mode !== 'A'
+                  ? h('p', { className: 'dm-help' }, t('modeHintInline'))
+                  : null))))
+    }
+
+    function AssistantSettings({ api, t, state, onChanged }) {
+      const s = state?.settings ?? {}
+      const [form, setForm] = useState({
+        permissionMode: s.permissionMode ?? 'B',
+        ccOwner: s.ccOwner !== false,
+        selfIntro: s.selfIntro ?? '',
+        autoReplyDaily: s.autoReplyDaily ?? 20,
+        autoReplyBody: s.autoReplyBody ?? '',
+      })
+      const [rule, setRule] = useState({ from: '', subjectContains: '', bodyContains: '', replyBody: '' })
+      const [busy, setBusy] = useState('')
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState('')
+      const set = patch => setForm(prev => ({ ...prev, ...patch }))
+      const rules = state?.rules ?? []
+
+      const saveSettings = async () => {
+        setBusy('save'); setError(''); setNotice('')
+        try {
+          await api.saveSettings(form)
+          setNotice(t('saved')); onChanged?.()
+        } catch (e) { setError(e.message) } finally { setBusy('') }
+      }
+      const addRule = async () => {
+        setBusy('rule'); setError(''); setNotice('')
+        try {
+          await api.saveRule(rule)
+          setRule({ from: '', subjectContains: '', bodyContains: '', replyBody: '' })
+          setNotice(t('ruleSaved')); onChanged?.()
+        } catch (e) { setError(e.message) } finally { setBusy('') }
+      }
+      const removeRule = async (id) => {
+        setBusy('rule')
+        try { await api.deleteRule({ ruleId: id }); onChanged?.() }
+        catch (e) { setError(e.message) } finally { setBusy('') }
+      }
+
+      const MODES = [
+        ['A', t('modeA'), t('modeAHelp')],
+        ['B', t('modeB'), t('modeBHelp')],
+        ['C', t('modeC'), t('modeCHelp')],
+      ]
+
       return h('div', { className: 'dm-stack' },
-        h('div', { className: 'dm-note dm-note-warn' }, t('untrusted')),
-        replies.length === 0 ? h('div', { className: 'dm-empty' }, t('noReplies')) : null,
-        h('div', { className: 'dm-list' }, replies.map(r =>
-          h('button', { type: 'button', className: 'dm-list-row', key: r.id, onClick: () => openReply(r) },
-            h('div', { className: 'dm-list-main' },
-              h('strong', null, r.recipientEmail),
-              h('span', { className: 'dm-muted' }, r.subject)),
-            h('div', { className: 'dm-badges' },
-              h(Badge, { tone: r.status === 'new' ? 'info' : 'muted' }, r.status === 'new' ? t('newReplies') : t('replyDrafted')),
-              h('span', { className: 'dm-muted' }, fmtTime(r.receivedAt)))))),
-        open ? h(Card, {
-          title: `${t('replyFrom')} ${open.from}`,
-          actions: h(Button, { kind: 'ghost', onClick: () => { setOpen(null); setNotice('') } }, t('close')),
-        },
-          h('div', { className: 'dm-muted' }, open.subject),
-          h('pre', { className: 'dm-draft-body' }, open.text),
-          h(Field, { label: t('replyBody') },
-            h('textarea', { rows: 6, value: reply, onChange: e => setReply(e.target.value) })),
-          notice ? h('div', { className: 'dm-note dm-note-good' }, notice) : null,
+        h(ErrorNote, { error }),
+        notice ? h('div', { className: 'dm-note dm-note-good' }, notice) : null,
+        h(Card, { title: t('assistantTitle') },
+          h('p', { className: 'dm-help' }, t('assistantHelp')),
+          h('div', { className: 'dm-mode-pick' }, MODES.map(([key, label, help]) =>
+            h('button', {
+              type: 'button', key,
+              className: `dm-mode-card${form.permissionMode === key ? ' is-on' : ''}`,
+              onClick: () => set({ permissionMode: key }),
+            }, h('strong', null, label), h('span', null, help)))),
+          h('label', { className: 'dm-inline' },
+            h('input', { type: 'checkbox', checked: form.ccOwner, onChange: e => set({ ccOwner: e.target.checked }) }),
+            h('span', null, t('ccOwnerLabel'))),
+          h(Field, { label: t('selfIntroLabel'), help: t('selfIntroHelp') },
+            h('input', { value: form.selfIntro, onChange: e => set({ selfIntro: e.target.value }), placeholder: t('selfIntroPh') })),
+          h('div', { className: 'dm-grid2' },
+            h(Field, { label: t('autoDailyLabel'), help: t('autoDailyHelp') },
+              h('input', { type: 'number', min: 0, max: 500, value: form.autoReplyDaily, onChange: e => set({ autoReplyDaily: Number(e.target.value) }) })),
+            h(Field, { label: t('autoBodyLabel'), help: t('autoBodyHelp') },
+              h('input', { value: form.autoReplyBody, onChange: e => set({ autoReplyBody: e.target.value }) }))),
           h('div', { className: 'dm-row' },
-            h(Button, { kind: 'primary', disabled: busy === 'draft' || !reply.trim(), onClick: propose }, t('replyDraft')))) : null)
+            h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: saveSettings }, busy === 'save' ? t('saving') : t('saveSettings')))),
+        h(Card, { title: t('rulesTitle') },
+          h('p', { className: 'dm-help' }, t('rulesHelp')),
+          rules.length === 0
+            ? h('div', { className: 'dm-empty' }, t('noRules'))
+            : h('div', { className: 'dm-rules' }, rules.map(r => h('div', { className: 'dm-rule', key: r.id },
+              h('div', { className: 'dm-rule-main' },
+                h('strong', null, r.from || t('anySender')),
+                h('span', { className: 'dm-muted' },
+                  [r.subjectContains ? `主题含「${r.subjectContains}」` : '', r.bodyContains ? `正文含「${r.bodyContains}」` : ''].filter(Boolean).join(' · ') || t('anyContent')),
+                h('span', { className: 'dm-rule-body' }, r.replyBody)),
+              h(Button, { kind: 'ghost', onClick: () => removeRule(r.id) }, t('delete'))))),
+          h('div', { className: 'dm-rule-form' },
+            h('div', { className: 'dm-grid2' },
+              h(Field, { label: t('ruleFrom') }, h('input', { value: rule.from, onChange: e => setRule(p => ({ ...p, from: e.target.value })), placeholder: 'alice@example.com' })),
+              h(Field, { label: t('ruleSubject') }, h('input', { value: rule.subjectContains, onChange: e => setRule(p => ({ ...p, subjectContains: e.target.value })) }))),
+            h(Field, { label: t('ruleBody') }, h('input', { value: rule.bodyContains, onChange: e => setRule(p => ({ ...p, bodyContains: e.target.value })) })),
+            h(Field, { label: t('ruleReply') }, h('textarea', { rows: 3, value: rule.replyBody, onChange: e => setRule(p => ({ ...p, replyBody: e.target.value })) })),
+            h('div', { className: 'dm-row' },
+              h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: addRule }, busy === 'rule' ? t('saving') : t('addRule'))))))
     }
 
     function DotmailPage(props) {
@@ -1245,6 +1459,7 @@ window.__ModuleLoader__.load({
           : null,
         state && tab === 'accounts'
           ? h('div', { className: 'dm-stack' },
+            h(AssistantSettings, { api, t, state, onChanged: refresh }),
             h(Card, {
               title: t('accountsList'),
               actions: h(Button, {
@@ -1418,6 +1633,36 @@ window.__ModuleLoader__.load({
 .dm-page .dm-preview-wrap .dm-preview{margin-top:10px}
 .dm-page .dm-compose-foot{display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--dsw-alias-border-l1);margin-top:18px;padding-top:16px}
 .dm-page .dm-row-end{justify-content:flex-end}
+.dm-page .dm-inbox{display:grid;grid-template-columns:290px minmax(0,1fr);gap:0;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;overflow:hidden;min-height:520px;background:var(--dsw-alias-bg-layer-1)}
+.dm-page .dm-inbox-list{border-right:1px solid var(--dsw-alias-border-l1);display:flex;flex-direction:column;min-width:0}
+.dm-page .dm-inbox-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);font-size:13px}
+.dm-page .dm-inbox-empty{padding:20px 14px}
+.dm-page .dm-inbox-list{overflow:auto;max-height:640px}
+.dm-page .dm-inbox-row{display:block;width:100%;text-align:left;border:none;background:transparent;border-bottom:1px solid var(--dsw-alias-border-l1);padding:10px 14px;cursor:pointer;font:inherit}
+.dm-page .dm-inbox-row:hover{background:var(--dsw-alias-bg-layer-2)}
+.dm-page .dm-inbox-row.is-on{background:var(--dsw-alias-bg-layer-2);box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary)}
+.dm-page .dm-inbox-row-top{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;align-items:baseline}
+.dm-page .dm-inbox-row-top strong{font-size:13px;color:var(--dsw-alias-label-primary)}
+.dm-page .dm-inbox-subject{font-size:12.5px;color:var(--dsw-alias-label-primary);margin-top:2px}
+.dm-page .dm-inbox-preview{font-size:12px;color:var(--dsw-alias-label-caption);margin-top:2px}
+.dm-page .dm-inbox-status{display:inline-block;margin-top:5px;font-size:11px;padding:1px 7px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}
+.dm-page .dm-inbox-status.is-replied{color:var(--dsw-alias-brand-primary)}
+.dm-page .dm-inbox-read{min-width:0;display:flex;flex-direction:column}
+.dm-page .dm-inbox-placeholder{display:flex;align-items:center;justify-content:center;height:100%;min-height:320px;color:var(--dsw-alias-label-caption);font-size:13px}
+.dm-page .dm-inbox-doc{padding:16px 18px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.dm-page .dm-inbox-doc-head h3{margin:0 0 4px;font-size:16px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.dm-page .dm-inbox-body{margin:0;white-space:pre-wrap;font:13.5px/1.75 ui-sans-serif,-apple-system,"PingFang SC",sans-serif;color:var(--dsw-alias-label-primary);max-height:320px;overflow:auto;background:var(--dsw-alias-bg-layer-2);border-radius:10px;padding:12px}
+.dm-page .dm-inbox-reply{border-top:1px solid var(--dsw-alias-border-l1);padding-top:12px;display:flex;flex-direction:column;gap:8px}
+.dm-page .dm-mode-pick{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
+@media (max-width:760px){.dm-page .dm-mode-pick{grid-template-columns:1fr}.dm-page .dm-inbox{grid-template-columns:1fr}}
+.dm-page .dm-mode-card{display:flex;flex-direction:column;gap:3px;text-align:left;padding:10px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:transparent;cursor:pointer;font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dm-page .dm-mode-card strong{font-size:13px;color:var(--dsw-alias-label-primary)}
+.dm-page .dm-mode-card.is-on{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-2)}
+.dm-page .dm-rules{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.dm-page .dm-rule{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;padding:10px 12px}
+.dm-page .dm-rule-main{display:flex;flex-direction:column;gap:3px;min-width:0;font-size:12.5px}
+.dm-page .dm-rule-body{color:var(--dsw-alias-label-caption);white-space:pre-wrap;max-height:60px;overflow:hidden}
+.dm-page .dm-rule-form{border-top:1px dashed var(--dsw-alias-border-l1);margin-top:12px;padding-top:8px}
 .dm-page .dm-to-bulk{border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;border-radius:7px;padding:4px 10px;cursor:pointer;white-space:nowrap}
 .dm-page .dm-to-bulk:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
 .dm-page .dm-file-import{cursor:pointer;font-size:12.5px;color:var(--dsw-alias-label-secondary);text-decoration:underline;text-underline-offset:2px;padding:0 6px}

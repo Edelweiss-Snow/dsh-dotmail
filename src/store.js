@@ -17,6 +17,10 @@ function freshState() {
     cursors: {},
     counters: {},
     uploads: {},
+    // Dotmail-style governance: who may trigger a reply, and under what rules.
+    settings: {},
+    rules: {},
+    tasks: {},
     audit: [],
   }
 }

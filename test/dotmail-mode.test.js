@@ -1,0 +1,143 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { makeEngine, incoming, fakeSmtp } from './helpers.js'
+
+/**
+ * Dotmail parity, part 1: mail you receive becomes a task, and the permission
+ * mode decides whether it may be answered without a human.
+ *   A = always ask, B = a matching rule may auto-reply (default), C = auto.
+ */
+
+async function withInbound(m, message) {
+  // First poll only establishes the cursor; the second one reads real mail.
+  await m.engine.syncInbox({ accountId: 'test' })
+  m.inbox.messages.push(message)
+  return m.engine.syncInbox({ accountId: 'test' })
+}
+
+test('a stranger emailing the mailbox becomes a task instead of being dropped', async () => {
+  const m = makeEngine()
+  const out = await withInbound(m, incoming({ uid: 11, from: [{ address: 'stranger@example.test', name: '路人' }], subject: '帮我订个位子', text: '周五晚上两个人' }))
+
+  assert.equal(out.tasks.length, 1, JSON.stringify(out))
+  const tasks = m.engine.listTasks({})
+  assert.equal(tasks.length, 1)
+  assert.equal(tasks[0].from, 'stranger@example.test')
+  assert.equal(tasks[0].fromName, '路人')
+  assert.equal(tasks[0].subject, '帮我订个位子')
+  assert.equal(tasks[0].untrustedContent, true)
+  const full = await m.engine.readTask({ taskId: tasks[0].id })
+  assert.match(full.text, /周五晚上两个人/)
+})
+
+test('default mode B waits for a human when no rule matches', async () => {
+  const m = makeEngine()
+  assert.equal(m.engine.settings.permissionMode, 'B')
+  const out = await withInbound(m, incoming({ uid: 12, text: '随便问问' }))
+
+  assert.equal(m.smtp.sent.length, 0, 'nothing is sent without a rule')
+  assert.equal(out.awaitingApproval.length, 1)
+  assert.equal(out.awaitingApproval[0].reason, 'no_rule')
+  assert.equal(m.engine.listTasks({})[0].status, 'new')
+})
+
+test('mode B auto-replies when a rule matches, with self-intro, threaded, owner in cc', async () => {
+  const m = makeEngine()
+  await m.engine.updateSettings({ permissionMode: 'B', ccOwner: true, selfIntro: '我是 Dot 助手。' })
+  await m.engine.saveRule({
+    from: 'alice@example.test', subjectContains: '预订', replyBody: '好的 {{name}}，我这就去办。',
+  })
+  const out = await withInbound(m, incoming({ uid: 13, subject: 'Re: 预订周五', text: '帮我订周五两位' }))
+
+  assert.equal(out.autoReplied.length, 1, JSON.stringify(out))
+  const sent = m.smtp.sent[0]
+  assert.equal(sent.to, 'alice@example.test')
+  assert.deepEqual(sent.cc, ['owner@example.test'], 'the owner stays in cc by default')
+  assert.match(sent.body, /^我是 Dot 助手。/)
+  assert.match(sent.body, /好的 Alice/)
+  assert.equal(sent.inReplyTo, '<reply-13@example.test>', 'the reply stays in the same thread')
+  assert.equal(m.engine.listTasks({})[0].status, 'replied')
+})
+
+test('mode A never auto-replies even when a rule would match', async () => {
+  const m = makeEngine()
+  await m.engine.updateSettings({ permissionMode: 'A' })
+  await m.engine.saveRule({ from: 'alice@example.test', replyBody: '自动回复' })
+  const out = await withInbound(m, incoming({ uid: 14 }))
+
+  assert.equal(m.smtp.sent.length, 0)
+  assert.equal(out.awaitingApproval[0].reason, 'ask_mode')
+  assert.equal(m.engine.listTasks({})[0].status, 'new')
+})
+
+test('mode C replies to everything using the configured default text', async () => {
+  const m = makeEngine()
+  await m.engine.updateSettings({ permissionMode: 'C', autoReplyBody: '收到，稍后回复你。' })
+  const out = await withInbound(m, incoming({ uid: 15, from: [{ address: 'anyone@example.test', name: '' }], text: '你好' }))
+
+  assert.equal(out.autoReplied.length, 1, JSON.stringify(out))
+  assert.equal(m.smtp.sent[0].to, 'anyone@example.test')
+  assert.match(m.smtp.sent[0].body, /收到，稍后回复你。/)
+})
+
+test('mode C without a template still waits for a human instead of guessing words', async () => {
+  const m = makeEngine()
+  await m.engine.updateSettings({ permissionMode: 'C', autoReplyBody: '' })
+  const out = await withInbound(m, incoming({ uid: 16 }))
+  assert.equal(m.smtp.sent.length, 0)
+  assert.equal(out.awaitingApproval[0].reason, 'no_template')
+})
+
+test('the daily auto-reply cap stops the loop even in mode C', async () => {
+  const m = makeEngine()
+  await m.engine.updateSettings({ permissionMode: 'C', autoReplyBody: '收到。', autoReplyDaily: 1 })
+  await m.engine.syncInbox({ accountId: 'test' })
+  m.inbox.messages.push(incoming({ uid: 21, messageId: '<a@x>', from: [{ address: 'a@example.test' }] }))
+  m.inbox.messages.push(incoming({ uid: 22, messageId: '<b@x>', from: [{ address: 'b@example.test' }] }))
+  const out = await m.engine.syncInbox({ accountId: 'test' })
+
+  assert.equal(m.smtp.sent.length, 1, 'only one auto reply went out')
+  assert.equal(out.autoSkipped.filter(x => x.reason === 'auto_daily_limit').length, 1)
+})
+
+test('a suppressed sender is ignored rather than answered', async () => {
+  const m = makeEngine()
+  await m.engine.suppress({ accountId: 'test', email: 'gone@example.test', reason: 'opted out' })
+  await m.engine.updateSettings({ permissionMode: 'C', autoReplyBody: '收到。' })
+  const out = await withInbound(m, incoming({ uid: 17, messageId: '<c@x>', from: [{ address: 'gone@example.test' }] }))
+
+  assert.equal(m.smtp.sent.length, 0)
+  assert.equal(out.autoSkipped[0].reason, 'suppressed')
+  assert.equal(m.engine.listTasks({})[0].status, 'ignored')
+})
+
+test('rules can be edited, disabled and deleted', async () => {
+  const m = makeEngine()
+  const rule = await m.engine.saveRule({ from: 'a@example.test', replyBody: '一' })
+  assert.equal(m.engine.listRules().length, 1)
+  const disabled = await m.engine.saveRule({ id: rule.id, from: 'a@example.test', replyBody: '二', enabled: false })
+  assert.equal(disabled.enabled, false)
+  assert.equal(m.engine.matchRule({ from: 'a@example.test', subject: 'x', text: 'y' }), null, 'a disabled rule matches nothing')
+  await m.engine.deleteRule({ ruleId: rule.id })
+  assert.equal(m.engine.listRules().length, 0)
+})
+
+test('a rule with no conditions is refused', async () => {
+  const m = makeEngine()
+  await assert.rejects(m.engine.saveRule({ replyBody: '无条件' }), (e) => e.code === 'INVALID_INPUT')
+})
+
+test('a human can still answer a task directly, and it is threaded and cc-ed', async () => {
+  const m = makeEngine()
+  await m.engine.updateSettings({ permissionMode: 'A' })
+  await withInbound(m, incoming({ uid: 18, subject: '借用会议室' }))
+  const task = m.engine.listTasks({})[0]
+  const sent = await m.engine.replyToTask({ taskId: task.id, body: '可以，下午两点。' })
+
+  assert.equal(sent.to, 'alice@example.test')
+  const wire = m.smtp.sent[0]
+  assert.match(wire.subject, /^Re: 借用会议室/)
+  assert.equal(wire.inReplyTo, '<reply-18@example.test>')
+  assert.equal(m.engine.listTasks({})[0].status, 'replied')
+  await assert.rejects(m.engine.replyToTask({ taskId: task.id, body: '再来一封' }), (e) => e.code === 'INVALID_INPUT')
+})

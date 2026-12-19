@@ -940,7 +940,8 @@ export class DotmailEngine {
           results.push({ accountId: id, baseline: true, reset: Boolean(res.reset), replies: [], note: 'Cursor initialized; only new mail from now on is processed.' })
           continue
         }
-        const out = { accountId: id, baseline: false, received: 0, matched: 0, autoIgnored: 0, unmatched: 0, skipped: 0, unsubscribed: [], replies: [], hasMore: Boolean(res.hasMore) }
+        const out = { accountId: id, baseline: false, received: 0, matched: 0, autoIgnored: 0, unmatched: 0, skipped: 0, unsubscribed: [], replies: [], tasks: [], autoReplied: [], autoSkipped: [], awaitingApproval: [], hasMore: Boolean(res.hasMore) }
+        const newTasks = []
         let cursorUid = before?.uidValidity === uidValidity ? before.lastUid : 0
         for (const m of res.messages) {
           if (m.uid <= cursorUid) continue
@@ -974,10 +975,22 @@ export class DotmailEngine {
             const candidate = this.#state.sentIndex[ref]
             if (candidate && candidate.recipient === senderEmail) { target = candidate; break }
           }
-          if (!target) { out.unmatched += 1; processKey(); continue }
+          if (!target) {
+            // Not a reply to anything we sent: someone emailed this mailbox.
+            // That is the Dotmail case — it becomes a task the agent can act on.
+            const task = this.#recordTask({ account, m, senderEmail })
+            newTasks.push(task)
+            out.tasks.push({ id: task.id, from: task.from, subject: task.subject })
+            processKey(); continue
+          }
           const campaign = this.#state.campaigns[target.campaignId]
           const original = campaign?.messages.find(x => x.id === target.messageId)
-          if (!campaign || !original) { out.unmatched += 1; processKey(); continue }
+          if (!campaign || !original) {
+            const task = this.#recordTask({ account, m, senderEmail })
+            newTasks.push(task)
+            out.tasks.push({ id: task.id, from: task.from, subject: task.subject })
+            processKey(); continue
+          }
           const now = this.clock()
           const receivedAtIso = new Date(now).toISOString()
           const rawText = typeof m.text === 'string' ? m.text : ''
@@ -1022,6 +1035,7 @@ export class DotmailEngine {
           })
           processKey()
         }
+        await this.#runAutoReplies({ account, tasks: newTasks, out })
         // ImapInbox may return an advanced cursor for skipped trailing envelopes.
         if (!res.messages.length || res.lastUid > (this.#state.cursors[id]?.lastUid ?? 0)) {
           this.#state.cursors[id] = { uidValidity, lastUid: Math.max(res.lastUid, this.#state.cursors[id]?.lastUid ?? 0) }
@@ -1031,6 +1045,276 @@ export class DotmailEngine {
       this.#commit()
       return accountId ? results[0] : { accounts: results }
     })
+  }
+
+  // ---------- Dotmail governance: permission mode, rules, inbound tasks ----------
+
+  /** Defaults are conservative: rule-matched replies auto-send, everything else waits for a human. */
+  get settings() {
+    const s = this.#state.settings ?? {}
+    return {
+      permissionMode: ['A', 'B', 'C'].includes(s.permissionMode) ? s.permissionMode : 'B',
+      ccOwner: s.ccOwner !== false,
+      selfIntro: typeof s.selfIntro === 'string' ? s.selfIntro : '',
+      autoReplyDaily: Number.isInteger(s.autoReplyDaily) ? s.autoReplyDaily : 20,
+      autoReplyBody: typeof s.autoReplyBody === 'string' ? s.autoReplyBody : '',
+      updatedAt: s.updatedAt ?? null,
+    }
+  }
+
+  async updateSettings(patch = {}) {
+    return this.#serial(async () => {
+      if (patch.permissionMode !== undefined && !['A', 'B', 'C'].includes(patch.permissionMode)) {
+        fail('INVALID_INPUT', 'permissionMode must be A (always ask), B (rules may auto-reply) or C (auto-reply everything)')
+      }
+      if (patch.selfIntro !== undefined) {
+        if (typeof patch.selfIntro !== 'string' || patch.selfIntro.length > 2000) fail('INVALID_INPUT', 'selfIntro must be a string under 2000 characters')
+      }
+      if (patch.autoReplyDaily !== undefined && (!Number.isInteger(patch.autoReplyDaily) || patch.autoReplyDaily < 0 || patch.autoReplyDaily > 500)) {
+        fail('INVALID_INPUT', 'autoReplyDaily must be an integer from 0 to 500')
+      }
+      if (patch.ccOwner !== undefined && typeof patch.ccOwner !== 'boolean') fail('INVALID_INPUT', 'ccOwner must be true or false')
+      if (patch.autoReplyBody !== undefined) {
+        if (typeof patch.autoReplyBody !== 'string' || patch.autoReplyBody.length > MESSAGE_LIMIT) fail('INVALID_INPUT', 'autoReplyBody must be a string')
+      }
+      const current = this.settings
+      const next = {
+        permissionMode: patch.permissionMode ?? current.permissionMode,
+        ccOwner: patch.ccOwner ?? current.ccOwner,
+        selfIntro: patch.selfIntro ?? current.selfIntro,
+        autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
+        autoReplyBody: patch.autoReplyBody ?? current.autoReplyBody,
+        updatedAt: new Date(this.clock()).toISOString(),
+      }
+      this.#state.settings = next
+      this.#audit('settings_updated', { permissionMode: next.permissionMode })
+      this.#commit()
+      return next
+    })
+  }
+
+  listRules() {
+    return Object.values(this.#state.rules ?? {})
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map(r => ({ ...r }))
+  }
+
+  async saveRule(input = {}) {
+    return this.#serial(async () => {
+      const from = input.from === undefined || input.from === '' ? '' : normalizeEmail(input.from)
+      const subjectContains = oneLine(input.subjectContains ?? '').slice(0, 200)
+      const bodyContains = oneLine(input.bodyContains ?? '').slice(0, 200)
+      const replyBody = text(input.replyBody, 'replyBody', { max: MESSAGE_LIMIT })
+      if (!from && !subjectContains && !bodyContains) fail('INVALID_INPUT', 'A rule needs at least one condition (sender, subject or body keyword)')
+      const replySubject = input.replySubject === undefined || input.replySubject === ''
+        ? ''
+        : oneLine(input.replySubject).slice(0, 300)
+      const id = typeof input.id === 'string' && this.#state.rules?.[input.id] ? input.id : newId('rule')
+      const existing = this.#state.rules?.[input.id]
+      const rule = {
+        id, enabled: input.enabled === undefined ? true : Boolean(input.enabled),
+        from, subjectContains, bodyContains, replySubject, replyBody,
+        createdAt: existing?.createdAt ?? this.clock(),
+        updatedAt: this.clock(),
+      }
+      this.#state.rules ??= {}
+      this.#state.rules[id] = rule
+      this.#audit('rule_saved', { ruleId: id })
+      this.#commit()
+      return { ...rule }
+    })
+  }
+
+  async deleteRule({ ruleId } = {}) {
+    return this.#serial(async () => {
+      if (!this.#state.rules?.[ruleId]) return { removed: false }
+      delete this.#state.rules[ruleId]
+      this.#audit('rule_deleted', { ruleId })
+      this.#commit()
+      return { removed: true }
+    })
+  }
+
+  /** Which rule (if any) authorises an automatic reply for this message. */
+  matchRule({ from = '', subject = '', text: body = '' } = {}) {
+    const sender = String(from).toLowerCase()
+    const haystackSubject = String(subject).toLowerCase()
+    const haystackBody = String(body).toLowerCase()
+    for (const rule of this.listRules()) {
+      if (!rule.enabled) continue
+      if (rule.from && rule.from !== sender) continue
+      if (rule.subjectContains && !haystackSubject.includes(rule.subjectContains.toLowerCase())) continue
+      if (rule.bodyContains && !haystackBody.includes(rule.bodyContains.toLowerCase())) continue
+      return rule
+    }
+    return null
+  }
+
+  listTasks({ status, limit = 50 } = {}) {
+    const max = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 50, 200))
+    return Object.values(this.#state.tasks ?? {})
+      .filter(t => status === undefined || t.status === status)
+      .sort((a, b) => b.receivedAt - a.receivedAt)
+      .slice(0, max)
+      .map(t => ({
+        id: t.id, accountId: t.accountId, from: t.from, fromName: t.fromName ?? '',
+        subject: t.subject, preview: truncate(t.text, 240).text, receivedAt: t.receivedAtIso,
+        status: t.status, ruleId: t.ruleId ?? null, attachments: t.attachments ?? [],
+        untrustedContent: true,
+      }))
+  }
+
+  async readTask({ taskId, maxChars = 20000 } = {}) {
+    const task = this.#state.tasks?.[taskId]
+    if (!task) fail('TASK_NOT_FOUND', `Unknown task: ${taskId}`)
+    const max = Math.max(1, Math.min(Number.isInteger(maxChars) ? maxChars : 20000, 40000))
+    return {
+      id: task.id, accountId: task.accountId, from: task.from, fromName: task.fromName ?? '',
+      subject: task.subject, receivedAt: task.receivedAtIso, status: task.status,
+      ruleId: task.ruleId ?? null, attachments: task.attachments ?? [],
+      ...truncate(task.text, max), untrustedContent: true,
+    }
+  }
+
+  async setTaskStatus({ taskId, status } = {}) {
+    return this.#serial(async () => {
+      const task = this.#state.tasks?.[taskId]
+      if (!task) fail('TASK_NOT_FOUND', `Unknown task: ${taskId}`)
+      if (!['new', 'read', 'ignored', 'replied', 'drafted'].includes(status)) fail('INVALID_INPUT', 'Unknown task status')
+      task.status = status
+      this.#commit()
+      return { id: taskId, status }
+    })
+  }
+
+  /**
+   * Send a reply straight from the inbox task without a human approval step.
+   * Only reachable when the permission mode or a matching rule allowed it;
+   * every send is audited and counted against the daily auto-reply cap.
+   */
+  async replyToTask(input = {}) {
+    return this.#serial(() => this.#replyToTaskLocked(input))
+  }
+
+  async #replyToTaskLocked({ taskId, body, subject } = {}) {
+    {
+      const task = this.#state.tasks?.[taskId]
+      if (!task) fail('TASK_NOT_FOUND', `Unknown task: ${taskId}`)
+      if (task.status === 'replied') fail('INVALID_INPUT', 'This message was already answered')
+      const account = await this.#account(task.accountId)
+      if (!account.password) fail('ACCOUNT_UNAVAILABLE', 'This mailbox has no stored password')
+      if (this.#isSuppressed(task.accountId, task.from)) fail('SUPPRESSED', 'This sender opted out of further mail')
+      const replyBody = text(body, 'body', { max: MESSAGE_LIMIT })
+      const settings = this.settings
+      const replySubject = subject === undefined || subject === ''
+        ? (task.subject.toLowerCase().startsWith('re:') ? task.subject : `Re: ${task.subject}`).slice(0, 300)
+        : oneLine(subject).slice(0, 300)
+      const messageId = `<${newId('msg')}@dsh-dotmail.local>`
+      const message = {
+        to: task.from,
+        subject: replySubject,
+        body: settings.selfIntro ? `${settings.selfIntro}\n\n${replyBody}` : replyBody,
+        messageId,
+        inReplyTo: task.messageId ?? null,
+        references: [task.messageId, ...(task.references ?? [])].filter(Boolean),
+        campaignId: `task:${task.id}`,
+        ...(settings.ccOwner && normalizeAccountEmail(account.email) !== task.from ? { cc: [account.email] } : {}),
+      }
+      const info = await this.smtp.send({ account, password: account.password, message })
+      const accepted = addressList(info?.accepted)
+      if (!isAccepted(accepted, task.from)) fail('SEND_NOT_ACCEPTED', 'The SMTP server did not accept this reply for the sender')
+      task.status = 'replied'
+      task.repliedAt = this.clock()
+      task.replyMessageId = normalizeMessageId(info.messageId) ?? messageId
+      this.#state.sentIndex[task.replyMessageId] = { campaignId: `task:${task.id}`, messageId: task.id, recipient: task.from, kind: 'reply' }
+      this.#audit('task_replied', { taskId: task.id, to: task.from, auto: task.ruleId ? 'rule' : 'manual' })
+      this.#commit()
+      return { id: task.id, to: task.from, subject: replySubject, messageId: task.replyMessageId }
+    }
+  }
+
+
+  /** Turn an inbound message into an inbox task (the Dotmail "email it a task" path). */
+  #recordTask({ account, m, senderEmail }) {
+    const now = this.clock()
+    const id = newId('task')
+    const task = {
+      id, accountId: account.id, from: senderEmail,
+      fromName: oneLine(
+        m.fromName || (Array.isArray(m.from) ? (m.from[0]?.name ?? '') : ''),
+      ).slice(0, 200),
+      subject: oneLine(m.subject ?? '(无主题)').slice(0, 300),
+      text: redactQuoted(typeof m.text === 'string' ? m.text : '').slice(0, 40000),
+      messageId: normalizeMessageId(m.messageId),
+      inReplyTo: normalizeMessageId(m.inReplyTo),
+      references: normalizeMessageIds(m.references),
+      attachments: Array.isArray(m.attachments)
+        ? m.attachments.slice(0, 10).map(a => ({ filename: oneLine(a.filename ?? 'file').slice(0, 120), size: Number(a.size) || 0, contentType: String(a.contentType ?? '').slice(0, 100) }))
+        : [],
+      receivedAt: now, receivedAtIso: new Date(now).toISOString(),
+      status: 'new', untrusted: true,
+    }
+    this.#state.tasks ??= {}
+    this.#state.tasks[id] = task
+    this.#audit('task_received', { taskId: id, from: senderEmail })
+    return task
+  }
+
+  /**
+   * Decide whether this task may be answered without a human.
+   * A: never. B: only a matching rule. C: a rule, else the configured default text.
+   */
+  #autoReplyPlan(task) {
+    const settings = this.settings
+    if (settings.permissionMode === 'A') return { auto: false, reason: 'ask_mode' }
+    const rule = this.matchRule({ from: task.from, subject: task.subject, text: task.text })
+    if (rule) {
+      const body = rule.replyBody
+        .replace(/\{\{\s*from\s*\}\}/g, task.from)
+        .replace(/\{\{\s*name\s*\}\}/g, task.fromName || task.from)
+        .replace(/\{\{\s*subject\s*\}\}/g, task.subject)
+      return { auto: true, rule, body, subject: rule.replySubject || null }
+    }
+    if (settings.permissionMode === 'C' && settings.autoReplyBody.trim()) {
+      return { auto: true, rule: null, body: settings.autoReplyBody, subject: null }
+    }
+    return { auto: false, reason: settings.permissionMode === 'C' ? 'no_template' : 'no_rule' }
+  }
+
+  /** Send the replies the current permission mode allows, within the daily cap. */
+  async #runAutoReplies({ account, tasks, out }) {
+    const settings = this.settings
+    if (tasks.length === 0) return
+    const dayKey = `auto:${account.id}:${isoDay(this.clock())}`
+    this.#state.counters[dayKey] ??= 0
+    for (const task of tasks) {
+      if (this.#isSuppressed(account.id, task.from)) {
+        task.status = 'ignored'
+        this.#audit('task_suppressed', { taskId: task.id })
+        out.autoSkipped.push({ id: task.id, reason: 'suppressed' })
+        continue
+      }
+      const plan = this.#autoReplyPlan(task)
+      if (!plan.auto) {
+        out.awaitingApproval.push({ id: task.id, from: task.from, reason: plan.reason })
+        continue
+      }
+      if (this.#state.counters[dayKey] >= settings.autoReplyDaily) {
+        out.autoSkipped.push({ id: task.id, reason: 'auto_daily_limit' })
+        continue
+      }
+      try {
+        const sent = await this.#replyToTaskLocked({ taskId: task.id, body: plan.body, subject: plan.subject ?? undefined })
+        this.#state.counters[dayKey] += 1
+        task.ruleId = plan.rule?.id ?? null
+        out.autoReplied.push({ id: task.id, to: task.from, messageId: sent.messageId })
+      } catch (error) {
+        // An automatic reply that fails must never invent another attempt.
+        task.status = 'new'
+        this.#audit('task_auto_reply_failed', { taskId: task.id, code: String(error?.code ?? 'ERROR') })
+        out.autoSkipped.push({ id: task.id, reason: String(error?.code ?? 'ERROR') })
+      }
+    }
   }
 
   async auditLog({ campaignId, limit = 30 } = {}) {

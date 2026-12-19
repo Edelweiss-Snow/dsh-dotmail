@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 — 2026-12-19
+
+Dotmail parity, first slice: mail becomes a task, and a permission mode decides who may answer it.
+
+- **Permission modes** `A` / `B` / `C`, switchable at any time, default `B`. A = everything waits for you; B = a matching rule may auto-reply, everything else waits; C = auto-reply everything with a configured text.
+- **Rules**: match on sender, subject keyword and body keyword; reply template supports `{{name}}`, `{{from}}`, `{{subject}}`. Disable or delete at any time.
+- **Inbound mail is a task now**, not just a matched reply: anything that is not a reply to mail you sent lands in the inbox with sender, subject, body, attachment metadata and an untrusted marker.
+- **Assistant identity**: replies carry a configurable self-introduction and copy you by default; both behaviours can be turned off.
+- **Auto-reply guards**: suppressed senders are ignored, a daily auto-reply cap defaults to 20, a failed auto-reply is never retried, and a thread is answered once.
+- **Two-pane inbox** modelled on a mail client; 邮箱设置 gained the identity/permission card and the rule editor.
+- Tests: 11 new ones covering every mode, rule matching, the cap, suppression, and manual replies (62 total).
+
 ## 0.2.10 — 2026-12-19
 
 - **Bulk lists are now a first-class action.** The cryptic ＋ became a labelled 批量添加 button on the recipient row, and pasting a multi-line list into the address box now splits and adds it in one go instead of landing in the box as text.

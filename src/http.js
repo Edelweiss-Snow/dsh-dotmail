@@ -10,7 +10,7 @@ const MUTATING = new Set(['POST'])
 const SAFE_METHODS = new Set(['GET', 'HEAD'])
 
 function failForStatus(code, fallback) {
-  if (['CAMPAIGN_NOT_FOUND', 'REPLY_NOT_FOUND', 'ACCOUNT_NOT_FOUND', 'NO_REPLY'].includes(code)) return 404
+  if (['CAMPAIGN_NOT_FOUND', 'REPLY_NOT_FOUND', 'ACCOUNT_NOT_FOUND', 'NO_REPLY', 'TASK_NOT_FOUND'].includes(code)) return 404
   if (['ACCOUNT_IN_USE', 'ACCOUNT_ID_CONFLICT', 'ACCOUNT_MANAGED_BY_CONFIG', 'APPROVAL_STALE', 'STALE_STATE',
     'CAMPAIGN_CANCELLED', 'CAMPAIGN_LIMIT', 'SUPPRESSED', 'ACCOUNT_UNAVAILABLE'].includes(code)) return 409
   if (code === 'USER_REQUIRED') return 403
@@ -124,7 +124,10 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
           newReplies: replies.filter(r => r.status === 'new').length,
           draftedReplies: replies.filter(r => r.status === 'drafted').length,
         }
-        const data = { accounts, campaigns, replies, counts, serverNow: new Date().toISOString() }
+        const rules = typeof engine.listRules === 'function' ? engine.listRules() : []
+        const tasks = typeof engine.listTasks === 'function' ? engine.listTasks({ limit: 50 }) : []
+        const settings = engine.settings ?? null
+        const data = { accounts, campaigns, replies, counts, rules, tasks, settings, serverNow: new Date().toISOString() }
         return sendOk(res, data)
       }
       const body = await readJson(req, route === 'attachments/upload' ? UPLOAD_BODY_LIMIT : BODY_LIMIT)
@@ -162,6 +165,39 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
       if (route === 'attachments/remove') {
         if (typeof body.uploadId !== 'string' || !body.uploadId) fail('INVALID_INPUT', 'uploadId is required')
         return sendOk(res, await engine.dropStagedAttachment({ uploadId: body.uploadId }))
+      }
+      if (route === 'settings/save') {
+        if (typeof engine.updateSettings !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Settings are not available')
+        const patch = {}
+        for (const key of ['permissionMode', 'ccOwner', 'selfIntro', 'autoReplyDaily', 'autoReplyBody']) {
+          if (body[key] !== undefined) patch[key] = body[key]
+        }
+        return sendOk(res, await engine.updateSettings(patch))
+      }
+      if (route === 'rules/save') {
+        if (typeof engine.saveRule !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Rules are not available')
+        const input = {}
+        for (const key of ['id', 'enabled', 'from', 'subjectContains', 'bodyContains', 'replySubject', 'replyBody']) {
+          if (body[key] !== undefined) input[key] = body[key]
+        }
+        return sendOk(res, await engine.saveRule(input))
+      }
+      if (route === 'rules/delete') {
+        if (typeof body.ruleId !== 'string' || !body.ruleId) fail('INVALID_INPUT', 'ruleId is required')
+        return sendOk(res, await engine.deleteRule({ ruleId: body.ruleId }))
+      }
+      if (route === 'tasks/read') {
+        if (typeof body.taskId !== 'string' || !body.taskId) fail('INVALID_INPUT', 'taskId is required')
+        return sendOk(res, await engine.readTask({ taskId: body.taskId }))
+      }
+      if (route === 'tasks/status') {
+        if (typeof body.taskId !== 'string' || typeof body.status !== 'string') fail('INVALID_INPUT', 'taskId and status are required')
+        return sendOk(res, await engine.setTaskStatus({ taskId: body.taskId, status: body.status }))
+      }
+      if (route === 'tasks/reply') {
+        if (typeof body.taskId !== 'string' || typeof body.body !== 'string') fail('INVALID_INPUT', 'taskId and body are required')
+        if (body.subject !== undefined && typeof body.subject !== 'string') fail('INVALID_INPUT', 'subject must be a string')
+        return sendOk(res, await engine.replyToTask({ taskId: body.taskId, body: body.body, ...(body.subject === undefined ? {} : { subject: body.subject }) }))
       }
       if (route === 'campaigns/create') {
         if (!Array.isArray(body.recipients) || body.recipients.length === 0) fail('INVALID_INPUT', 'At least one recipient is required')

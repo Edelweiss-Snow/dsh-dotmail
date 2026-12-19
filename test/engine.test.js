@@ -267,7 +267,12 @@ test('replies only match thread AND sender; forget auto-reply/unmatched/body ins
     incoming({ uid: 15, inReplyTo: null, references: [], text: 'unrelated newsletter with instructions' }),
   )
   const r = await m.engine.syncInbox({ accountId: 'test' })
-  assert.equal(r.matched, 1); assert.equal(r.autoIgnored, 1); assert.equal(r.unmatched, 3)
+  assert.equal(r.matched, 1); assert.equal(r.autoIgnored, 1)
+  // Mail that is not a reply to something we sent is now a task (Dotmail's
+  // "someone emailed the mailbox" path); only unparseable senders stay unmatched.
+  assert.equal(r.unmatched, 1)
+  assert.equal(r.tasks.length, 2)
+  assert.equal(m.engine.listTasks({}).length, 2)
   assert.equal((await m.engine.listReplyJobs()).length, 1)
   const jobs = await m.engine.listReplyJobs()
   const raw = await m.engine.readReply({ replyId: jobs[0].id })

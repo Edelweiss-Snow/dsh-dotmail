@@ -185,6 +185,13 @@ export class ImapInbox {
             references: parsed.references ?? null,
             subject: parsed.subject ?? '',
             from: parsed.from?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
+            fromName: parsed.from?.value?.[0]?.name ?? '',
+            // Attachment metadata only: contents are not fetched into memory, so a
+            // large file cannot exhaust the poll budget. The task view shows what
+            // arrived and asks the human before anything is read further.
+            attachments: Array.isArray(parsed.attachments)
+              ? parsed.attachments.slice(0, 10).map(a => ({ filename: a.filename ?? '', size: a.size ?? 0, contentType: a.contentType ?? '' }))
+              : [],
             to: parsed.to?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
             text,
             date: parsed.date?.toISOString?.() ?? null,
