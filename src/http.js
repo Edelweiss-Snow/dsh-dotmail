@@ -114,7 +114,10 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         const [infos, campaigns, replies] = await Promise.all([
           engine.accountsInfo(), engine.listCampaigns(), engine.listReplyJobs({ limit: 50 }),
         ])
-        const accounts = infos.map(info => accountView(info, engine.accountDefinition?.(info.id), configured))
+        const accounts = infos.map(info => ({
+          ...accountView(info, engine.accountDefinition?.(info.id), configured),
+          role: typeof engine.accountRole === 'function' ? engine.accountRole(info.id) : 'assistant',
+        }))
         // accountsInfo returns infos in stable engine order. Metadata stays out
         // of the browser; only normalized non-secret definitions are included.
         const counts = {
@@ -168,18 +171,24 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (typeof body.uploadId !== 'string' || !body.uploadId) fail('INVALID_INPUT', 'uploadId is required')
         return sendOk(res, await engine.dropStagedAttachment({ uploadId: body.uploadId }))
       }
+      if (route === 'accounts/role') {
+        if (typeof engine.setAccountRole !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Mailbox roles are not available')
+        if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId is required')
+        if (body.role !== 'assistant' && body.role !== 'personal') fail('INVALID_INPUT', 'role must be assistant or personal')
+        return sendOk(res, await engine.setAccountRole(body.accountId, body.role))
+      }
       if (route === 'settings/save') {
         if (typeof engine.updateSettings !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Settings are not available')
         if (body.accountId !== undefined && typeof engine.updateAssistantSettings === 'function') {
           if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId must be a mailbox id')
           const patch = {}
-          for (const key of ['name', 'selfIntro', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure']) {
+          for (const key of ['name', 'selfIntro', 'replyMode', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure']) {
             if (body[key] !== undefined) patch[key] = body[key]
           }
           return sendOk(res, await engine.updateAssistantSettings(body.accountId, patch))
         }
         const patch = {}
-        for (const key of ['permissionMode', 'ccOwner', 'assistantName', 'selfIntro', 'autoReplyDaily']) {
+        for (const key of ['permissionMode', 'replyMode', 'ccOwner', 'assistantName', 'selfIntro', 'autoReplyDaily']) {
           if (body[key] !== undefined) patch[key] = body[key]
         }
         return sendOk(res, await engine.updateSettings(patch))

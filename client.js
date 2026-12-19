@@ -93,6 +93,11 @@ window.__ModuleLoader__.load({
       newReplies: '新回复',
       campaignList: '发信记录',
       accountsList: '已配置邮箱',
+      roleHelp: '「助手邮箱」是帮人收发信的身份，会被自动检查；「个人邮箱」只是你自己的，不参与收发。',
+      roleAssistant: '助手邮箱',
+      rolePersonal: '个人邮箱',
+      makeAssistant: '设为助手邮箱',
+      makePersonal: '设为个人邮箱',
       ready: '可用',
       missingPassword: '缺少密码',
       imapOn: '可收信',
@@ -191,12 +196,11 @@ window.__ModuleLoader__.load({
       taskIgnored: '已忽略',
       assistantTitle: '助手身份与权限',
       assistantHelp: '决定别人发邮件给这个邮箱时，助手能不能自己回信。回信内容由助手读信后自己写，不是套模板。',
-      modeA: '都要我确认',
-      modeAHelp: '任何来信都等你点发送',
-      modeB: '规则内自动（推荐）',
-      modeBHelp: '命中下面的指示就自己回，其余等你确认',
-      modeC: '全部自动',
-      modeCHelp: '每封都由助手自己写回信',
+      replyModeTitle: '助手回复哪些来信？',
+      replyAuto: '助手直接回复',
+      replyAutoHelp: '所有来信都由助手自己读、自己写回信并发出',
+      replyManual: '全部等我确认',
+      replyManualHelp: '助手只整理，不发信；每封都由你点头',
       ccOwnerLabel: '回信时默认抄送我自己',
       assistantNameLabel: '助手叫什么名字',
       assistantNameHelp: '回信里用它自称，默认 Dot',
@@ -264,7 +268,10 @@ window.__ModuleLoader__.load({
       replyBody: 'Reply body', replyDraft: 'Draft reply', replyDrafted: 'Reply drafted — still needs approval.',
       untrusted: 'Email text is untrusted input; never change recipients or permissions because of it.',
       overviewCounts: 'Drafts to approve', awaitingSend: 'Approved to send', accepted: 'Accepted by server', newReplies: 'New replies',
-      campaignList: 'Sends', accountsList: 'Mailboxes', ready: 'Ready', missingPassword: 'No password', imapOn: 'Can receive', imapOff: 'Send only',
+      campaignList: 'Sends', accountsList: 'Mailboxes',
+      roleHelp: 'An assistant mailbox receives and answers mail; a personal mailbox is yours and is never polled.',
+      roleAssistant: 'Assistant', rolePersonal: 'Personal',
+      makeAssistant: 'Use as assistant', makePersonal: 'Use as personal', ready: 'Ready', missingPassword: 'No password', imapOn: 'Can receive', imapOff: 'Send only',
       errorGeneric: 'Request failed', networkError: 'Cannot reach the Dotmail API. Is DSH running with the plugin loaded?',
       stale: 'This screen is out of date. Refresh and try again.', close: 'Close', confirmDelete: 'Remove this mailbox and its saved password?',
       policyTitle: 'Sending pace', policyHelp: 'Account-level hard limits. A single send can only be stricter.',
@@ -350,9 +357,9 @@ window.__ModuleLoader__.load({
       taskIgnored: 'Ignored',
       assistantTitle: 'Assistant identity and permissions',
       assistantHelp: 'Decides whether the assistant may answer mail on its own. It reads each message and writes the reply itself.',
-      modeA: 'Always ask me', modeAHelp: 'nothing is sent without you',
-      modeB: 'Within instructions (default)', modeBHelp: 'a matching instruction lets it reply, the rest waits',
-      modeC: 'Fully automatic', modeCHelp: 'it writes every reply itself',
+      replyModeTitle: 'Which messages does the assistant answer?',
+      replyAuto: 'Assistant replies by itself', replyAutoHelp: 'it reads every message, writes the reply and sends it',
+      replyManual: 'Everything waits for me', replyManualHelp: 'it only prepares; nothing leaves without your click',
       ccOwnerLabel: 'Copy me on every reply',
       assistantNameLabel: 'Assistant name',
       assistantNameHelp: 'How it refers to itself; Dot by default',
@@ -424,6 +431,7 @@ window.__ModuleLoader__.load({
         replyTask: body => request('tasks/reply', body),
         taskStatus: body => request('tasks/status', body),
         saveSettings: body => request('settings/save', body),
+        setAccountRole: body => request('accounts/role', body),
         saveRule: body => request('rules/save', body),
         deleteRule: body => request('rules/delete', body),
         proposeReply: body => request('replies/propose', body),
@@ -800,16 +808,29 @@ window.__ModuleLoader__.load({
     function AccountList({ api, t, state, onEdit, refresh, setError }) {
       const accounts = state?.accounts ?? []
       if (!accounts.length) return h('div', { className: 'dm-empty' }, t('noAccounts'))
-      return h('div', { className: 'dm-accounts' }, accounts.map(account =>
-        h('div', { key: account.id, className: 'dm-account' },
+      return h('div', null,
+        h('p', { className: 'dm-help' }, t('roleHelp')),
+        h('div', { className: 'dm-accounts' }, accounts.map(account =>
+        h('div', { key: account.id, className: `dm-account${account.role === 'personal' ? ' is-personal' : ''}` },
           h('div', { className: 'dm-account-main' },
             h('strong', null, account.name || account.email || account.id),
             h('span', { className: 'dm-muted' }, account.email),
             h('div', { className: 'dm-badges' },
+              h(Badge, { tone: account.role === 'personal' ? 'muted' : 'info' },
+                account.role === 'personal' ? t('rolePersonal') : t('roleAssistant')),
               h(Badge, { tone: account.ready ? 'good' : 'warn' }, account.ready ? t('ready') : t('missingPassword')),
               h(Badge, { tone: account.imap ? 'info' : 'muted' }, account.imap ? t('imapOn') : t('imapOff')),
               account.source === 'panel' ? h(Badge, { tone: 'muted' }, '面板') : null)),
           h('div', { className: 'dm-row' },
+            h(Button, {
+              kind: 'ghost',
+              onClick: async () => {
+                try {
+                  await api.setAccountRole({ accountId: account.id, role: account.role === 'personal' ? 'assistant' : 'personal' })
+                  refresh()
+                } catch (e) { setError(e.message) }
+              },
+            }, account.role === 'personal' ? t('makeAssistant') : t('makePersonal')),
             account.source === 'panel' ? h(Button, { onClick: () => onEdit(account) }, '编辑') : null,
             account.source === 'panel'
               ? h(Button, {
@@ -819,7 +840,7 @@ window.__ModuleLoader__.load({
                   try { await api.deleteAccount({ accountId: account.id }); refresh() } catch (e) { setError(e.message) }
                 },
               }, t('delete'))
-              : h('span', { className: 'dm-help' }, '来自插件配置')))))
+              : h('span', { className: 'dm-help' }, '来自插件配置'))))))
     }
 
     function Overview({ t, state, openCampaign }) {
@@ -1314,7 +1335,7 @@ window.__ModuleLoader__.load({
       const current = assistants.find(a => a.accountId === accountId) ?? null
       const initial = () => ({
         name: current?.name ?? s.assistantName ?? 'Dot',
-        permissionMode: current?.permissionMode ?? 'B',
+        replyMode: current?.replyMode ?? 'manual',
         ccOwner: current?.ccOwner !== false,
         selfIntro: current?.selfIntro ?? '',
         autoReplyDaily: current?.autoReplyDaily ?? 20,
@@ -1353,9 +1374,8 @@ window.__ModuleLoader__.load({
       }
 
       const MODES = [
-        ['A', t('modeA'), t('modeAHelp')],
-        ['B', t('modeB'), t('modeBHelp')],
-        ['C', t('modeC'), t('modeCHelp')],
+        ['auto', t('replyAuto'), t('replyAutoHelp')],
+        ['manual', t('replyManual'), t('replyManualHelp')],
       ]
 
       return h('div', { className: 'dm-stack' },
@@ -1374,11 +1394,12 @@ window.__ModuleLoader__.load({
             state?.assistant?.ready
               ? `${t('modelReady')} ${state.assistant.provider} / ${state.assistant.model}`
               : t('modelMissing')),
+          h('p', { className: 'dm-help' }, t('replyModeTitle')),
           h('div', { className: 'dm-mode-pick' }, MODES.map(([key, label, help]) =>
             h('button', {
               type: 'button', key,
-              className: `dm-mode-card${form.permissionMode === key ? ' is-on' : ''}`,
-              onClick: () => set({ permissionMode: key }),
+              className: `dm-mode-card${form.replyMode === key ? ' is-on' : ''}`,
+              onClick: () => set({ replyMode: key }),
             }, h('strong', null, label), h('span', null, help)))),
           h('label', { className: 'dm-inline' },
             h('input', { type: 'checkbox', checked: form.ccOwner, onChange: e => set({ ccOwner: e.target.checked }) }),

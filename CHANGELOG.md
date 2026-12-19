@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.4 — 2026-12-19
+
+Two decisions from the panel review: mailboxes have a role, and the assistant has two reply states.
+
+- **Mailbox roles**: every mailbox is either 「助手邮箱」 (polled, answered, replies sent from it) or 「个人邮箱」 (yours; never polled). The settings page groups them with a badge and a one-click switch, so an assistant address no longer looks like an ordinary one.
+- **Reply modes cut to two**, in the assistant's own words: 「助手直接回复」(it reads every message, writes the reply, sends it) or 「全部等我确认」(it prepares, nothing leaves without your click). The old A/B/C wording was a leftover from the template era and is gone from the UI.
+- Matching instructions now only shape *how* the assistant answers; they no longer decide *whether* it may, which is what the old "rule-based auto" meant.
+- Existing saved modes migrate: old `C` becomes 「助手直接回复」, `A`/`B` become 「全部等我确认」.
+- Tests: 67 pass.
+
 ## 0.3.3 — 2026-12-19
 
 One mailbox, one assistant. No aliases.

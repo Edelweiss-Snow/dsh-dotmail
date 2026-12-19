@@ -168,6 +168,27 @@ export class DotmailEngine {
     return account
   }
 
+  /**
+   * A mailbox is either the assistant's own (polled, answered, replies from it)
+   * or the owner's personal one, which is never polled. Separate accounts are
+   * how several assistants stay apart.
+   */
+  accountRole(accountId) {
+    return this.#state.accountRoles?.[accountId] === 'personal' ? 'personal' : 'assistant'
+  }
+
+  async setAccountRole(accountId, role) {
+    return this.#serial(async () => {
+      if (!this.listAccounts().includes(accountId)) fail('ACCOUNT_UNAVAILABLE', `Unknown mailbox: ${accountId}`)
+      if (role !== 'assistant' && role !== 'personal') fail('INVALID_INPUT', 'role must be assistant or personal')
+      this.#state.accountRoles ??= {}
+      this.#state.accountRoles[accountId] = role
+      this.#audit('account_role_set', { accountId, role })
+      this.#commit()
+      return { accountId, role }
+    })
+  }
+
   #campaign(id) {
     const campaign = this.#state.campaigns[id]
     if (!campaign) fail('CAMPAIGN_NOT_FOUND', `Unknown campaign: ${id}`)
@@ -930,6 +951,7 @@ export class DotmailEngine {
       const results = []
       for (const id of ids) {
         const account = await this.#account(id)
+        if (this.accountRole(id) !== 'assistant') { results.push({ accountId: id, skipped: 'personal' }); continue }
         if (!account.imap?.host) { results.push({ accountId: id, skipped: 'no_imap' }); continue }
         const before = this.#state.cursors[id] ?? null
         let res
@@ -1061,6 +1083,11 @@ export class DotmailEngine {
     const s = this.#state.settings ?? {}
     return {
       permissionMode: ['A', 'B', 'C'].includes(s.permissionMode) ? s.permissionMode : 'B',
+      // Two states, in the assistant's own words: it answers by itself, or
+      // everything waits for you. The old A/B/C values still migrate cleanly.
+      replyMode: s.replyMode === 'auto' || s.replyMode === 'manual'
+        ? s.replyMode
+        : (s.permissionMode === 'C' ? 'auto' : 'manual'),
       ccOwner: s.ccOwner !== false,
       assistantName: typeof s.assistantName === 'string' && s.assistantName.trim() ? oneLine(s.assistantName).slice(0, 60) : 'Dot',
       selfIntro: typeof s.selfIntro === 'string' ? s.selfIntro : '',
@@ -1073,6 +1100,9 @@ export class DotmailEngine {
     return this.#serial(async () => {
       if (patch.permissionMode !== undefined && !['A', 'B', 'C'].includes(patch.permissionMode)) {
         fail('INVALID_INPUT', 'permissionMode must be A (always ask), B (rules may auto-reply) or C (auto-reply everything)')
+      }
+      if (patch.replyMode !== undefined && !['auto', 'manual'].includes(patch.replyMode)) {
+        fail('INVALID_INPUT', 'replyMode must be auto or manual')
       }
       if (patch.assistantName !== undefined) {
         if (typeof patch.assistantName !== 'string' || patch.assistantName.length > 60) fail('INVALID_INPUT', 'assistantName must be a string under 60 characters')
@@ -1087,6 +1117,7 @@ export class DotmailEngine {
       const current = this.settings
       const next = {
         permissionMode: patch.permissionMode ?? current.permissionMode,
+        replyMode: patch.replyMode ?? current.replyMode,
         ccOwner: patch.ccOwner ?? current.ccOwner,
         assistantName: patch.assistantName ?? current.assistantName,
         selfIntro: patch.selfIntro ?? current.selfIntro,
@@ -1124,6 +1155,9 @@ export class DotmailEngine {
       name: typeof raw.name === 'string' && raw.name.trim() ? oneLine(raw.name).slice(0, 60) : defaults.assistantName,
       selfIntro: typeof raw.selfIntro === 'string' ? raw.selfIntro : defaults.selfIntro,
       permissionMode: ['A', 'B', 'C'].includes(raw.permissionMode) ? raw.permissionMode : defaults.permissionMode,
+      replyMode: raw.replyMode === 'auto' || raw.replyMode === 'manual'
+        ? raw.replyMode
+        : defaults.replyMode,
       ccOwner: raw.ccOwner === undefined ? defaults.ccOwner : raw.ccOwner !== false,
       autoReplyDaily: Number.isInteger(raw.autoReplyDaily) ? raw.autoReplyDaily : defaults.autoReplyDaily,
       // Dotmail stamps every message with an AI disclosure that the model
@@ -1147,6 +1181,8 @@ export class DotmailEngine {
         email: account?.email ?? null,
         name: assistant.name,
         permissionMode: assistant.permissionMode,
+        replyMode: assistant.replyMode,
+        role: this.accountRole(id),
         ccOwner: assistant.ccOwner,
         autoReplyDaily: assistant.autoReplyDaily,
         disclosure: assistant.disclosure,
@@ -1161,6 +1197,9 @@ export class DotmailEngine {
       if (!this.listAccounts().includes(accountId)) fail('ACCOUNT_UNAVAILABLE', `Unknown mailbox: ${accountId}`)
       if (patch.permissionMode !== undefined && !['A', 'B', 'C'].includes(patch.permissionMode)) {
         fail('INVALID_INPUT', 'permissionMode must be A, B or C')
+      }
+      if (patch.replyMode !== undefined && !['auto', 'manual'].includes(patch.replyMode)) {
+        fail('INVALID_INPUT', 'replyMode must be auto (the assistant answers) or manual (everything waits for you)')
       }
       if (patch.name !== undefined && (typeof patch.name !== 'string' || patch.name.length > 60)) {
         fail('INVALID_INPUT', 'name must be a string under 60 characters')
@@ -1180,6 +1219,7 @@ export class DotmailEngine {
         name: patch.name ?? current.name,
         selfIntro: patch.selfIntro ?? current.selfIntro,
         permissionMode: patch.permissionMode ?? current.permissionMode,
+        replyMode: patch.replyMode ?? current.replyMode,
         ccOwner: patch.ccOwner ?? current.ccOwner,
         autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
         disclosure: patch.disclosure ?? current.disclosure,
@@ -1378,9 +1418,11 @@ export class DotmailEngine {
    */
   async #autoReplyPlan(task, account) {
     const settings = this.assistantFor(account.id)
-    if (settings.permissionMode === 'A') return { auto: false, reason: 'ask_mode' }
+    // Two states only: the assistant answers by itself, or nothing leaves
+    // without you. A matching instruction shapes *how* it answers, never
+    // whether it may.
+    if (settings.replyMode !== 'auto') return { auto: false, reason: 'manual' }
     const rule = this.matchRule({ accountId: account.id, from: task.from, subject: task.subject, text: task.text })
-    if (!rule && settings.permissionMode === 'B') return { auto: false, reason: 'no_rule' }
     if (!this.composer || (typeof this.composer.available === 'function' && !this.composer.available())) {
       return { auto: false, reason: 'no_model' }
     }
