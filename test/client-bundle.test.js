@@ -186,3 +186,74 @@ test('recipient parser accepts "email, name, key=value" and reports bad lines in
   assert.equal(bad.recipients.length, 2)
   assert.equal(bad.errors.length, 2)
 })
+
+test('account form: typing a known mailbox domain fills the servers, presets switch them, ports imply encryption', async () => {
+  const { registrations } = loadClientBundle()
+  const { AccountForm } = registrations[0].exports
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://127.0.0.1:57901/' })
+  const hadNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const previous = { window: globalThis.window, document: globalThis.document }
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true, writable: true })
+  dom.window.HTMLElement.prototype.scrollIntoView = () => {}
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { createRoot } = await import('react-dom/client')
+  const { act } = await import('react')
+  const api = { saveAccount: async () => ({}), testAccount: async () => ({ ok: true, checked: {} }) }
+  const t = key => key
+  const root = createRoot(document.getElementById('root'))
+  await act(async () => { root.render(React.createElement(AccountForm, { api, t })) })
+
+  const byPlaceholder = (placeholder) => document.querySelector(`input[placeholder="${placeholder}"]`)
+  const numbers = () => [...document.querySelectorAll('input[type=number]')]
+  const preset = (label) => [...document.querySelectorAll('.dm-preset')].find(b => b.textContent === label)
+  const activePreset = () => document.querySelector('.dm-preset.is-active')
+  const type = async (element, value) => {
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set
+      setter.call(element, value)
+      element.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    })
+  }
+
+  // Nothing is prefilled before the human picks a provider or types an address.
+  assert.equal(byPlaceholder('smtp.163.com').value, '')
+  // IMAP inputs only exist once receiving is switched on.
+  assert.equal(byPlaceholder('imap.163.com'), null)
+  assert.equal(activePreset(), null)
+
+  // Typing a 163 address is enough: servers, ports and encryption fill in.
+  await type(byPlaceholder('you@163.com'), 'inkdatura@163.com')
+  assert.equal(byPlaceholder('smtp.163.com').value, 'smtp.163.com')
+  assert.equal(byPlaceholder('imap.163.com').value, 'imap.163.com')
+  assert.equal(numbers()[0].value, '465', 'SMTP 465 means direct TLS')
+  assert.equal(numbers()[1].value, '993', 'IMAP 993 means direct TLS')
+  assert.equal(activePreset()?.textContent, '163 / 126', 'the matching preset is shown as selected')
+  assert.equal(byPlaceholder('work').value, 'inkdatura', 'account id is derived from the address')
+
+  // A preset button rewrites the servers without touching the address.
+  await act(async () => {
+    preset('QQ 邮箱').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.equal(byPlaceholder('smtp.163.com').value, 'smtp.qq.com')
+  assert.equal(byPlaceholder('imap.163.com').value, 'imap.qq.com')
+  assert.equal(activePreset()?.textContent, 'QQ 邮箱')
+  assert.equal(byPlaceholder('you@163.com').value, 'inkdatura@163.com', 'picking a preset keeps what was typed')
+
+  // Port 587 flips to STARTTLS, and the SMTP encryption checkbox reflects it.
+  await type(numbers()[0], '587')
+  const smtpChecks = [...document.querySelectorAll('.dm-advanced input[type=checkbox]')]
+  assert.equal(smtpChecks[0].checked, false, '587 is not direct TLS')
+  await type(numbers()[0], '465')
+  assert.equal(smtpChecks[0].checked, true, 'back to 465 is direct TLS again')
+
+  await act(async () => { root.unmount() })
+  await new Promise(r => setTimeout(r, 0))
+  globalThis.window = previous.window
+  globalThis.document = previous.document
+  if (hadNavigator) Object.defineProperty(globalThis, 'navigator', hadNavigator)
+  else delete globalThis.navigator
+  delete globalThis.IS_REACT_ACT_ENVIRONMENT
+})

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 — 2026-12-19
+
+- **Mailbox setup is now readable without knowing mail jargon.** Pick 163 / 126, QQ, Gmail, Outlook or "other"; the SMTP/IMAP hosts, ports and encryption mode fill in automatically. Typing an address also auto-detects the provider from its domain.
+- Technical fields (server hosts, ports, STARTTLS, sending pace) moved into a collapsed **Advanced** section; the visible form is just address, display name and password, each with a one-line explanation of what to type — including "163/QQ need the authorization code, not your login password".
+- Encryption follows the port: 465/993 mean direct TLS, 587/143 mean STARTTLS, so the two checkboxes that used to confuse people are no longer a decision.
+- The **Add mailbox** button is now a real toggle: it flips to "Cancel", scrolls the form into view and always produces visible feedback. Previously it was a silent no-op whenever the form was already open.
+- Account id is derived from the email address (still editable) instead of being a required mystery field.
+- Tests: added a jsdom interaction test covering domain auto-detect, preset switching and port-driven encryption (36 total).
+
 ## 0.2.0 — 2026-12-19
 
 - Built-in **Dotmail panel** in the DSH sidebar: overview counters, compose with recipient parsing, full-draft review gate before approval, campaign detail, inbox with reply drafting, and a mailbox setup wizard with connection test.

@@ -105,6 +105,25 @@ window.__ModuleLoader__.load({
       policyTitle: '发送节奏',
       policyHelp: '这是账号级硬上限，单次活动只能更严格。',
       emptyDrafts: '这次活动没有可批准的草稿。',
+      provider: '你用哪个邮箱',
+      providerHelp: '点一下，服务器地址和端口自动填好。填了邮箱地址也会自动识别。',
+      providerCustom: '其他 / 自定义',
+      presetApplied: '已自动填好服务器地址',
+      advanced: '高级选项：服务器地址、端口、发送节奏',
+      advancedHelp: '一般不用改。上面选好邮箱服务后这里已经填好，连接出问题再动。',
+      emailHelp: '收件人看到的发件地址',
+      nameHelp: '对方收件箱里显示的名字，可留空',
+      loginHelp: '大多数邮箱留空即可；留空就用上面的邮箱地址登录',
+      idAutoHelp: '内部短名，已按邮箱自动填好，可改',
+      passwordHelp163: '填「授权码」，不是登录密码。网页版 设置 → POP3/SMTP/IMAP 开启服务后生成，是一串 16 位字母。',
+      passwordHelpQQ: '填「授权码」，不是 QQ 密码。网页版 设置 → 账户 → POP3/IMAP/SMTP 服务 开启后生成。',
+      passwordHelpGmail: '填「应用专用密码」，需要先在 Google 账号里开启两步验证再生成。',
+      passwordHelpOutlook: '一般直接填账号密码；开了两步验证就用应用密码。',
+      passwordHelpCustom: '填这个邮箱的登录密码，或服务商给的应用专用密码。',
+      secureShort: '直接加密',
+      receivingTitle: '同时收信（IMAP）',
+      receivingHelp: '开启后才能在「收件箱」读回复。只发信可以先不开。',
+      portHint: '换端口会自动切换加密方式：465/993 直接加密，587/143 用 STARTTLS。',
     }
     const en = {
       panel: 'Dotmail', title: 'Dotmail', subtitle: 'Review the exact drafts, tick to confirm, then send.',
@@ -139,6 +158,20 @@ window.__ModuleLoader__.load({
       stale: 'This screen is out of date. Refresh and try again.', close: 'Close', confirmDelete: 'Remove this mailbox and its saved password?',
       policyTitle: 'Sending pace', policyHelp: 'Account-level hard limits. A single send can only be stricter.',
       emptyDrafts: 'Nothing to approve in this send.',
+      provider: 'Which provider', providerHelp: 'Pick one and the server addresses fill in. Typing your email also auto-detects it.',
+      providerCustom: 'Other / manual', presetApplied: 'Server addresses filled in',
+      advanced: 'Advanced: servers, ports, sending pace', advancedHelp: 'Usually nothing to change here.',
+      emailHelp: 'The address recipients see', nameHelp: 'Name shown in their inbox (optional)',
+      loginHelp: 'Leave blank for most providers; blank means log in with the email address above',
+      idAutoHelp: 'Short internal name, prefilled from your email',
+      passwordHelp163: 'Use the app-specific "authorization code", not your login password.',
+      passwordHelpQQ: 'Use the app-specific authorization code, not your QQ password.',
+      passwordHelpGmail: 'Use an app password (requires 2-step verification).',
+      passwordHelpOutlook: 'Usually your normal password; use an app password with 2-step verification.',
+      passwordHelpCustom: 'Login password, or the app password your provider issued.',
+      secureShort: 'Direct TLS',
+      receivingTitle: 'Also receive mail (IMAP)', receivingHelp: 'Needed to read replies in the Inbox tab.',
+      portHint: 'Changing the port switches encryption: 465/993 direct TLS, 587/143 STARTTLS.',
     }
 
     function apiFactory(t) {
@@ -257,20 +290,61 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- account form ----------
+    // Common providers, so nobody has to look up host names or remember which
+    // port means "encrypted from the first byte". Picking one only prefills
+    // address/port/encryption; the password is still typed by the human and is
+    // never fetched or echoed back.
+    const PROVIDERS = [
+      { key: '163', label: '163 / 126', hint: 'passwordHelp163', dom: /(^|\.)(163|126|yeah)\.com$/,
+        smtp: { host: 'smtp.163.com', port: 465, secure: true, requireTls: false },
+        imap: { host: 'imap.163.com', port: 993, secure: true } },
+      { key: 'qq', label: 'QQ 邮箱', hint: 'passwordHelpQQ', dom: /(^|\.)(qq|foxmail)\.com$/,
+        smtp: { host: 'smtp.qq.com', port: 465, secure: true, requireTls: false },
+        imap: { host: 'imap.qq.com', port: 993, secure: true } },
+      { key: 'gmail', label: 'Gmail', hint: 'passwordHelpGmail', dom: /(^|\.)gmail\.com$/,
+        smtp: { host: 'smtp.gmail.com', port: 587, secure: false, requireTls: true },
+        imap: { host: 'imap.gmail.com', port: 993, secure: true } },
+      { key: 'outlook', label: 'Outlook', hint: 'passwordHelpOutlook', dom: /(^|\.)(outlook|hotmail|live)\.(com|cn)$/,
+        smtp: { host: 'smtp-mail.outlook.com', port: 587, secure: false, requireTls: true },
+        imap: { host: 'outlook.office365.com', port: 993, secure: true } },
+      { key: 'custom', label: null, hint: 'passwordHelpCustom', dom: null },
+    ]
+
     const EMPTY_ACCOUNT = {
-      id: '', email: '', name: '', login: '', password: '',
-      smtp: { host: '', port: 587, secure: false, requireTls: true },
-      imap: { enabled: false, host: '', port: 993, secure: true },
+      id: '', email: '', name: '', login: '', password: '', provider: null, providerAuto: false,
+      smtp: { host: '', port: 465, secure: true, requireTls: false },
+      imap: { enabled: false, host: '', port: 993, secure: true, requireTls: false },
       limits: { dailyLimit: 20, minSpacingMs: 30000 },
+    }
+
+    function detectProvider(email) {
+      const domain = String(email || '').toLowerCase().split('@')[1] || ''
+      if (!domain) return null
+      const hit = PROVIDERS.find(p => p.dom && p.dom.test(domain))
+      return hit ? hit.key : null
+    }
+
+    function providerByKey(key) {
+      return PROVIDERS.find(p => p.key === key) || null
+    }
+
+    /** Port implies encryption: 465/993 are TLS from the first byte, 587/143 STARTTLS. */
+    function portPatch(port) {
+      if (port === 465 || port === 993) return { secure: true, requireTls: false }
+      if (port === 587 || port === 143) return { secure: false, requireTls: true }
+      return null
     }
 
     function AccountForm({ api, t, initial, onSaved, onCancel }) {
       const [form, setForm] = useState(() => {
         const base = JSON.parse(JSON.stringify(EMPTY_ACCOUNT))
         if (!initial) return base
+        const smtp = { ...base.smtp, ...(initial.account?.smtp || {}) }
+        const known = PROVIDERS.find(p => p.smtp && p.smtp.host === smtp.host)
         return {
           ...base, id: initial.id, email: initial.email, name: initial.name || '', login: initial.account?.login || '',
-          smtp: { ...base.smtp, ...(initial.account?.smtp || {}) },
+          provider: known ? known.key : 'custom',
+          smtp,
           imap: { ...base.imap, enabled: Boolean(initial.account?.imap), ...(initial.account?.imap || {}) },
           limits: { ...base.limits, ...(initial.account?.limits || {}) },
         }
@@ -278,9 +352,53 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState('')
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
+      // Once the human edits the id by hand, stop deriving it from the address.
+      const [idTouched, setIdTouched] = useState(Boolean(initial))
       const editing = Boolean(initial)
       const set = (patch) => setForm(prev => ({ ...prev, ...patch }))
       const setNested = (key, patch) => setForm(prev => ({ ...prev, [key]: { ...prev[key], ...patch } }))
+
+      const applyProvider = (key) => {
+        const preset = providerByKey(key)
+        if (!preset) return
+        setError(''); setNotice('')
+        setForm(prev => {
+          const next = { ...prev, provider: key, providerAuto: false }
+          if (!preset.smtp) return next
+          next.smtp = { ...prev.smtp, ...preset.smtp }
+          next.imap = { ...prev.imap, enabled: true, ...preset.imap }
+          return next
+        })
+        if (preset.smtp) setNotice(t('presetApplied'))
+      }
+
+      const onEmailChange = (value) => {
+        setForm(prev => {
+          const next = { ...prev, email: value }
+          if (!idTouched) {
+            next.id = String(value).split('@')[0].toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24)
+          }
+          const detected = detectProvider(value)
+          // Auto-detect only while the human has not picked a provider by hand.
+          if (detected && (prev.provider === null || prev.providerAuto)) {
+            const preset = providerByKey(detected)
+            next.provider = detected
+            next.providerAuto = true
+            next.smtp = { ...next.smtp, ...preset.smtp }
+            next.imap = { ...next.imap, enabled: true, ...preset.imap }
+          }
+          return next
+        })
+      }
+
+      const onPort = (key, value) => {
+        const port = Number(value)
+        const patch = { port: value, ...(portPatch(port) || {}) }
+        setNested(key, patch)
+      }
+
+      const activeProvider = providerByKey(form.provider)
+      const hintKey = activeProvider?.hint ?? 'passwordHelpCustom'
 
       const payload = useMemo(() => ({
         id: form.id.trim().toLowerCase(),
@@ -295,7 +413,9 @@ window.__ModuleLoader__.load({
         ...(form.imap.enabled ? {
           imap: {
             host: form.imap.host.trim(), port: Number(form.imap.port), secure: Boolean(form.imap.secure),
-            ...(form.imap.secure ? {} : { requireTls: false }),
+            // Non-TLS IMAP keeps STARTTLS required unless the human unticks it;
+            // plaintext is only allowed for loopback hosts by the host plugin.
+            ...(form.imap.secure ? {} : { requireTls: form.imap.requireTls !== false }),
           },
         } : {}),
         limits: { dailyLimit: Number(form.limits.dailyLimit), minSpacingMs: Math.round(Number(form.limits.minSpacingMs || 0)) },
@@ -324,46 +444,63 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dm-form' },
         h(ErrorNote, { error }),
         notice ? h('div', { className: 'dm-note dm-note-good' }, notice) : null,
+        h('div', { className: 'dm-presets' },
+          h('span', { className: 'dm-presets-label' }, t('provider')),
+          PROVIDERS.map(p => h('button', {
+            type: 'button', key: p.key,
+            className: `dm-preset${form.provider === p.key ? ' is-active' : ''}`,
+            onClick: () => applyProvider(p.key),
+          }, p.label || t('providerCustom')))),
+        h('p', { className: 'dm-help' }, t('providerHelp')),
         h('div', { className: 'dm-grid2' },
-          h(Field, { label: t('accountId'), help: t('accountIdHelp') },
-            h('input', { value: form.id, disabled: editing, onChange: e => set({ id: e.target.value }), placeholder: 'work' })),
-          h(Field, { label: t('accountEmail') },
-            h('input', { value: form.email, onChange: e => set({ email: e.target.value }), placeholder: 'me@example.com', autoComplete: 'email' })),
-          h(Field, { label: t('accountName') },
-            h('input', { value: form.name, onChange: e => set({ name: e.target.value }), placeholder: 'Your Name' })),
-          h(Field, { label: t('accountLogin') },
-            h('input', { value: form.login, onChange: e => set({ login: e.target.value }), autoComplete: 'username' }))),
-        h(Field, { label: t('accountPassword'), help: editing ? t('passwordKeep') : t('accountsHint') },
+          h(Field, { label: t('accountEmail'), help: t('emailHelp') },
+            h('input', { value: form.email, onChange: e => onEmailChange(e.target.value), placeholder: 'you@163.com', autoComplete: 'email' })),
+          h(Field, { label: t('accountName'), help: t('nameHelp') },
+            h('input', { value: form.name, onChange: e => set({ name: e.target.value }), placeholder: '张三' }))),
+        h(Field, { label: t('accountPassword'), help: editing ? t('passwordKeep') : t(hintKey) },
           h('input', {
             type: 'password', value: form.password, autoComplete: 'new-password',
             onChange: e => set({ password: e.target.value }),
           })),
-        h('h4', { className: 'dm-subhead' }, t('smtpSection')),
-        h('div', { className: 'dm-grid3' },
-          h(Field, { label: t('host') }, h('input', { value: form.smtp.host, onChange: e => setNested('smtp', { host: e.target.value }), placeholder: 'smtp.example.com' })),
-          h(Field, { label: t('port') }, h('input', { type: 'number', value: form.smtp.port, onChange: e => setNested('smtp', { port: e.target.value }) })),
-          h(Field, { label: t('secure'), help: t('requireTlsHelp') },
-            h('input', { type: 'checkbox', checked: form.smtp.secure, onChange: e => setNested('smtp', { secure: e.target.checked }) }))),
-        !form.smtp.secure ? h(Field, { label: 'STARTTLS' },
+        h('details', { className: 'dm-advanced' },
+          h('summary', null, t('advanced')),
+          h('p', { className: 'dm-help' }, t('advancedHelp')),
+          h('div', { className: 'dm-grid2' },
+            h(Field, { label: t('accountId'), help: t('idAutoHelp') },
+              h('input', { value: form.id, disabled: editing, onChange: e => { setIdTouched(true); set({ id: e.target.value }) }, placeholder: 'work' })),
+            h(Field, { label: t('accountLogin'), help: t('loginHelp') },
+              h('input', { value: form.login, onChange: e => set({ login: e.target.value }), autoComplete: 'username' }))),
+          h('h4', { className: 'dm-subhead' }, t('smtpSection')),
+          h('div', { className: 'dm-grid3' },
+            h(Field, { label: t('host') }, h('input', { value: form.smtp.host, onChange: e => setNested('smtp', { host: e.target.value }), placeholder: 'smtp.163.com' })),
+            h(Field, { label: t('port') }, h('input', { type: 'number', value: form.smtp.port, onChange: e => onPort('smtp', e.target.value) })),
+            h(Field, { label: t('secureShort') },
+              h('label', { className: 'dm-inline' },
+                h('input', {
+                  type: 'checkbox', checked: Boolean(form.smtp.secure),
+                  onChange: e => setNested('smtp', e.target.checked ? { secure: true, requireTls: false } : { secure: false, requireTls: true }),
+                }),
+                h('span', null, form.smtp.secure ? '465' : 'STARTTLS')))),
+          h('p', { className: 'dm-help' }, t('portHint')),
+          h('h4', { className: 'dm-subhead' }, t('receivingTitle')),
           h('label', { className: 'dm-inline' },
-            h('input', { type: 'checkbox', checked: Boolean(form.smtp.requireTls), onChange: e => setNested('smtp', { requireTls: e.target.checked }) }),
-            h('span', null, '587 等端口请勾选'))) : null,
-        h('h4', { className: 'dm-subhead' }, t('imapSection')),
-        h('label', { className: 'dm-inline' },
-          h('input', { type: 'checkbox', checked: form.imap.enabled, onChange: e => setNested('imap', { enabled: e.target.checked }) }),
-          h('span', null, t('imapOn'))),
-        form.imap.enabled ? h('div', { className: 'dm-grid3' },
-          h(Field, { label: t('host') }, h('input', { value: form.imap.host, onChange: e => setNested('imap', { host: e.target.value }), placeholder: 'imap.example.com' })),
-          h(Field, { label: t('port') }, h('input', { type: 'number', value: form.imap.port, onChange: e => setNested('imap', { port: e.target.value }) })),
-          h(Field, { label: t('secure') },
-            h('input', { type: 'checkbox', checked: form.imap.secure, onChange: e => setNested('imap', { secure: e.target.checked }) }))) : null,
-        h('h4', { className: 'dm-subhead' }, t('policyTitle')),
-        h('p', { className: 'dm-help' }, t('policyHelp')),
-        h('div', { className: 'dm-grid2' },
-          h(Field, { label: t('dailyLimit') },
-            h('input', { type: 'number', min: 1, max: 500, value: form.limits.dailyLimit, onChange: e => setNested('limits', { dailyLimit: e.target.value }) })),
-          h(Field, { label: t('minSpacing') },
-            h('input', { type: 'number', min: 0, step: 5, value: Math.round(form.limits.minSpacingMs / 1000), onChange: e => setNested('limits', { minSpacingMs: Number(e.target.value) * 1000 }) }))),
+            h('input', { type: 'checkbox', checked: form.imap.enabled, onChange: e => setNested('imap', { enabled: e.target.checked }) }),
+            h('span', null, t('receivingHelp'))),
+          form.imap.enabled ? h('div', { className: 'dm-grid3' },
+            h(Field, { label: t('host') }, h('input', { value: form.imap.host, onChange: e => setNested('imap', { host: e.target.value }), placeholder: 'imap.163.com' })),
+            h(Field, { label: t('port') }, h('input', { type: 'number', value: form.imap.port, onChange: e => onPort('imap', e.target.value) })),
+            h(Field, { label: t('secureShort') },
+              h('input', {
+                type: 'checkbox', checked: Boolean(form.imap.secure),
+                onChange: e => setNested('imap', { secure: e.target.checked, ...(e.target.checked ? {} : { requireTls: true }) }),
+              }))) : null,
+          h('h4', { className: 'dm-subhead' }, t('policyTitle')),
+          h('p', { className: 'dm-help' }, t('policyHelp')),
+          h('div', { className: 'dm-grid2' },
+            h(Field, { label: t('dailyLimit') },
+              h('input', { type: 'number', min: 1, max: 500, value: form.limits.dailyLimit, onChange: e => setNested('limits', { dailyLimit: e.target.value }) })),
+            h(Field, { label: t('minSpacing') },
+              h('input', { type: 'number', min: 0, step: 5, value: Math.round(form.limits.minSpacingMs / 1000), onChange: e => setNested('limits', { minSpacingMs: Number(e.target.value) * 1000 }) })))),
         h('div', { className: 'dm-row' },
           h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: () => run('save') }, busy === 'save' ? t('saving') : t('save')),
           h(Button, { disabled: Boolean(busy), onClick: () => run('test') }, busy === 'test' ? t('testing') : t('testConnection')),
@@ -663,6 +800,15 @@ window.__ModuleLoader__.load({
       const [campaignId, setCampaignId] = useState(null)
       const [editing, setEditing] = useState(null)
       const [addingAccount, setAddingAccount] = useState(false)
+      // The add-mailbox button used to look dead whenever the form was already
+      // open. Give it a visible state (label flips to "Cancel") and scroll the
+      // form into view so a click always produces feedback.
+      const accountFormRef = useRef(null)
+      useEffect(() => {
+        const node = accountFormRef.current
+        if (!(addingAccount || editing) || !node || typeof node.scrollIntoView !== 'function') return
+        node.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }, [addingAccount, editing])
 
       const refresh = useCallback(async () => {
         setBusy('load')
@@ -720,7 +866,10 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'dm-stack' },
             h(Card, {
               title: t('accountsList'),
-              actions: h(Button, { kind: 'primary', onClick: () => { setAddingAccount(true); setEditing(null) } }, t('addAccount')),
+              actions: h(Button, {
+                kind: addingAccount ? 'default' : 'primary',
+                onClick: () => { setAddingAccount(open => !open); setEditing(null) },
+              }, addingAccount ? t('cancel') : t('addAccount')),
             },
               h(AccountList, {
                 api, t, state, refresh,
@@ -728,12 +877,13 @@ window.__ModuleLoader__.load({
                 setError,
               })),
             (addingAccount || editing)
-              ? h(Card, { title: editing ? `编辑 ${editing.email}` : t('addAccount') },
-                h(AccountForm, {
-                  api, t, initial: editing,
-                  onSaved: async () => { setAddingAccount(false); setEditing(null); await refresh() },
-                  onCancel: () => { setAddingAccount(false); setEditing(null) },
-                }))
+              ? h('div', { ref: accountFormRef },
+                h(Card, { title: editing ? `编辑 ${editing.email}` : t('addAccount') },
+                  h(AccountForm, {
+                    api, t, initial: editing,
+                    onSaved: async () => { setAddingAccount(false); setEditing(null); await refresh() },
+                    onCancel: () => { setAddingAccount(false); setEditing(null) },
+                  })))
               : null)
           : null)
     }
@@ -768,6 +918,7 @@ window.__ModuleLoader__.load({
     module.exports.ApprovalBlock = ApprovalBlock
     module.exports.Compose = Compose
     module.exports.parseRecipients = parseRecipients
+    module.exports.AccountForm = AccountForm
     return module.exports
   },
   meta: () => ({
@@ -849,6 +1000,16 @@ window.__ModuleLoader__.load({
 .dm-account-main{display:flex;flex-direction:column;gap:3px;min-width:0}
 .dm-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .dm-chip{background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;padding:3px 10px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dm-presets{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 2px}
+.dm-presets-label{font-size:12.5px;color:var(--dsw-alias-label-secondary);margin-right:2px}
+.dm-preset{font:inherit;font-size:13px;padding:6px 14px;border-radius:999px;cursor:pointer;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.dm-preset:hover{border-color:var(--dsw-alias-border-l2)}
+.dm-preset.is-active{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);border-color:var(--dsw-alias-label-primary)}
+.dm-advanced{margin:18px 0 4px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;padding:2px 14px 12px;background:var(--dsw-alias-bg-layer-2)}
+.dm-advanced>summary{cursor:pointer;padding:11px 0;font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary);list-style:none}
+.dm-advanced>summary::-webkit-details-marker{display:none}
+.dm-advanced>summary::before{content:'▸ ';color:var(--dsw-alias-label-caption)}
+.dm-advanced[open]>summary::before{content:'▾ '}
 `,
       },
     },
