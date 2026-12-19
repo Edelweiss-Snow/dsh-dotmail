@@ -813,6 +813,30 @@ export class DotmailEngine {
     })
   }
 
+  /**
+   * Block several addresses at once. Pasting a list is how people actually
+   * handle spam, so one bad entry must not throw away the rest.
+   */
+  async suppressMany({ accountId, emails, reason = 'manual' }) {
+    const list = Array.isArray(emails) ? emails : String(emails ?? '').split(/[\s,;，；]+/)
+    const wanted = list.map(value => String(value).trim()).filter(Boolean)
+    if (!wanted.length) fail('INVALID_INPUT', 'Give at least one address to block')
+    const added = []
+    const invalid = []
+    const already = []
+    const seen = new Set()
+    for (const email of wanted) {
+      let normalized
+      try { normalized = normalizeEmail(email) } catch { invalid.push(email); continue }
+      if (seen.has(normalized)) { already.push(normalized); continue }
+      seen.add(normalized)
+      if (this.#state.suppressed?.[accountId]?.[normalized]) { already.push(normalized); continue }
+      await this.suppress({ accountId, email: normalized, reason })
+      added.push(normalized)
+    }
+    return { added, already, invalid }
+  }
+
   async suppress({ accountId, email, reason = 'manual' }) {
     return this.#serial(async () => {
       await this.#account(accountId)
@@ -1918,7 +1942,7 @@ export class DotmailEngine {
       { id: 'password', ok: assistants.some(a => a.ready), label: '邮箱密码已保存', hint: '重新保存一次邮箱，填授权码' },
       { id: 'imap', ok: assistants.some(a => a.imap), label: '收信用 IMAP 已配置', hint: '服务商选对了会自动填好' },
       { id: 'model', ok: Boolean(model.ready), label: '回复用的模型已就绪', hint: '在 DSH 里选一个默认模型' },
-      { id: 'owner', ok: owners.length > 0, label: '你有个人邮箱（等于你本人）', hint: '在「已配置邮箱」里把你的邮箱设为个人邮箱，助手才知道哪些话是你说的' },
+      { id: 'owner', ok: owners.length > 0, label: '填了「你的邮箱」（算你本人）', hint: '在助手的「你的邮箱」里填上自己的地址，否则你发的信会被当成别人来信' },
       { id: 'paused', ok: !assistants.some(a => a.paused), label: '邮箱没有被暂停', hint: '暂停时既不收也不发' },
     ]
     return {

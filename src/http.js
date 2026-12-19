@@ -246,9 +246,13 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         return sendOk(res, await engine.readTaskAttachment({ taskId: body.taskId, index }))
       }
       if (route === 'blocked/add') {
-        if (typeof engine.suppress !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Blocking is not available')
+        if (typeof engine.suppressMany !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Blocking is not available')
         if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId is required')
-        return sendOk(res, await engine.suppress({ accountId: body.accountId, email: body.email, reason: body.reason ?? 'blocked-from-panel' }))
+        const emails = Array.isArray(body.emails) ? body.emails : body.email
+        if (emails === undefined) fail('INVALID_INPUT', 'emails is required')
+        return sendOk(res, await engine.suppressMany({
+          accountId: body.accountId, emails, reason: typeof body.reason === 'string' ? body.reason : 'manual',
+        }))
       }
       if (route === 'blocked/remove') {
         if (typeof engine.unsuppress !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Blocking is not available')

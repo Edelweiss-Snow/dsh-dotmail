@@ -17,7 +17,7 @@ test('the self-check names what is missing instead of just saying "not ready"', 
   assert.equal(byId.imap.ok, true)
   assert.equal(byId.model.ok, false, 'no composer is configured in this engine')
   assert.equal(byId.owner.ok, false, 'no personal mailbox and no extra address yet')
-  assert.match(byId.owner.hint, /个人邮箱/)
+  assert.match(byId.owner.hint, /你的邮箱/)
 
   await m.engine.updateSettings({ trustedSenders: ['me@example.test'] })
   const after = await m.engine.doctor()

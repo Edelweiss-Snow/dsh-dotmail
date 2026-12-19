@@ -445,3 +445,26 @@ test('panel account store: the engine really reaches the injected provider, and 
   await assert.rejects(unwired.engine.deleteUiAccount('home', true),
     (error) => error.code === 'UI_ACCOUNTS_UNAVAILABLE')
 })
+
+test('blocking accepts a pasted list, keeps the good ones and names the bad ones', async () => {
+  const m = makeEngine()
+  const out = await m.engine.suppressMany({
+    accountId: 'test',
+    emails: 'one@example.test, two@example.test\nnot-an-address; one@example.test',
+  })
+  assert.deepEqual(out.added.sort(), ['one@example.test', 'two@example.test'])
+  assert.deepEqual(out.already, ['one@example.test'])
+  assert.deepEqual(out.invalid, ['not-an-address'])
+
+  const list = m.engine.listSuppressed()
+  assert.equal(list.length, 2)
+  assert.equal(m.engine.listSuppressed()[0].accountId, 'test')
+})
+
+test('blocking nothing is refused rather than silently doing nothing', async () => {
+  const m = makeEngine()
+  await assert.rejects(
+    () => m.engine.suppressMany({ accountId: 'test', emails: ' , ; ' }),
+    (error) => error.code === 'INVALID_INPUT',
+  )
+})

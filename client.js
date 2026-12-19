@@ -37,6 +37,11 @@ window.__ModuleLoader__.load({
       assistantDraft: '助手写好的草稿',
       useDraft: '填进回复框',
       blockedTitle: '阻止名单',
+      blockedAdded: '已阻止',
+      blockedAlready: '本来就在名单里',
+      blockedInvalid: '格式不对，没加',
+      blockedNothing: '没有新增',
+      blockFormat: '一行一个地址，或用逗号、空格隔开，可以一次贴多个。',
       blockedHelp: '这些地址发来的信会被忽略，也不会自动回。',
       blockedEmpty: '还没有阻止任何人。',
       blockPlaceholder: '要阻止的邮箱地址',
@@ -48,8 +53,6 @@ window.__ModuleLoader__.load({
       accountId: '账号标识',
       accountIdHelp: '小写字母、数字、- 或 _，例如 work',
       accountEmail: '邮箱地址',
-      ownerEmailLabel: '你的私人邮箱',
-      ownerEmailHelp: '这是你本人的邮箱。从这个地址发来的信算你下的指令；不填的话，你自己发来的信会被当成陌生人。',
       accountName: '发件人名称',
       accountLogin: '登录用户名（可留空）',
       accountPassword: '密码或应用专用密码',
@@ -282,10 +285,8 @@ window.__ModuleLoader__.load({
       rulesHelp: '这里只决定「怎么回」，不决定「回不回」。回不回由上面那两档决定；这是遇到某类信时的处理原则，助手读信后自己组织语言，不是固定文案。',
       noRules: '还没有规则。下面填一条试试，例如「主题含询价 → 先回一句要点，再说我确认后答复」。',
       settingsMap: '回信内容由助手读信后现写，没有固定模板；这里只决定「回不回」和「谁的话算数」。',
-      ownerWhoLabel: '你的邮箱（算你本人）',
-      ownerWhoHelp: '这些地址发来的信，助手当成你自己在交代事情。想把某个邮箱算成你，在下面「已配置邮箱」里点「设为个人邮箱」。',
-      ownerPersonal: '个人邮箱',
-      ownerNone: '还没有个人邮箱。在下面「已配置邮箱」里把你的邮箱设为「个人邮箱」，助手才知道哪些话是你说的。',
+      ownerWhoLabel: '你的邮箱',
+      ownerWhoHelp: '你自己在用的邮箱地址。从它发来的信，助手当成你本人在交代事情；多个地址用逗号隔开。',
       whyBulk: '这封像是机器发的（通知、账单、推广），不自动回',
       ruleBodyLabel: '处理原则（助手照这个思路自己写，不是固定话术）',
       ruleReplyHelp: '写「该怎么处理」，不要写「要回复的原文」。助手会读信后自己写。',
@@ -330,14 +331,17 @@ window.__ModuleLoader__.load({
       assistantDraft: 'The assistant wrote this draft',
       useDraft: 'Use in the reply box',
       blockedTitle: 'Blocked contacts',
+      blockedAdded: 'blocked',
+      blockedAlready: 'already blocked',
+      blockedInvalid: 'not added (bad format)',
+      blockedNothing: 'nothing added',
+      blockFormat: 'One address per line, or separated by commas or spaces; you can paste a list.',
       blockedHelp: 'Mail from these addresses is ignored and never answered.',
       blockedEmpty: 'Nobody is blocked.',
       blockPlaceholder: 'Address to block',
       blockAdd: 'Block', unblock: 'Unblock',
       noAccounts: 'No mailbox yet. Add one before sending or receiving.', addAccount: 'Add mailbox',
       accountId: 'Account id', accountIdHelp: 'lowercase letters, digits, - or _', accountEmail: 'Email address',
-      ownerEmailLabel: 'Your personal address',
-      ownerEmailHelp: 'The mailbox that belongs to you. Mail from it counts as your instruction; without it your own mail reads as a stranger\'s.',
       accountName: 'Sender name', accountLogin: 'Login (optional)', accountPassword: 'Password or app password',
       passwordKeep: 'Leave blank to keep the saved password', smtpSection: 'SMTP (sending)', imapSection: 'IMAP (receiving, optional)',
       host: 'Host', port: 'Port', secure: 'TLS (usually 465/993)', requireTlsHelp: '587 usually means TLS off + STARTTLS required',
@@ -507,10 +511,8 @@ window.__ModuleLoader__.load({
       rulesHelp: 'This decides "how to answer", never "whether to answer" - that is the two modes above. It is a principle for a kind of mail; the assistant still writes each reply itself.',
       noRules: 'No rules yet. Try one, e.g. "subject contains quote -> reply with the key point, then say you will confirm".',
       settingsMap: 'The reply is written by the model each time; nothing here is a template. These settings only decide whether it answers and whose words count.',
-      ownerWhoLabel: 'Your mailboxes (count as you)',
-      ownerWhoHelp: 'Mail from these addresses is treated as your own instruction. To add one, mark that mailbox as "personal" under Configured mailboxes below.',
-      ownerPersonal: 'personal',
-      ownerNone: 'No personal mailbox yet. Mark your own mailbox as "personal" below so the assistant knows your words from a stranger\'s.',
+      ownerWhoLabel: 'Your own address',
+      ownerWhoHelp: 'The mailbox you actually use. Mail from it is treated as your own instruction; separate several addresses with commas.',
       whyBulk: 'Looks like machine mail (notice, receipt, marketing), so it is not answered automatically',
       ruleBodyLabel: 'Principle (the assistant writes from it, it is not a template)',
       ruleReplyHelp: 'Describe how to handle it, not the text to send; the assistant writes each reply itself.',
@@ -806,28 +808,15 @@ window.__ModuleLoader__.load({
         limits: { dailyLimit: Number(form.limits.dailyLimit), minSpacingMs: Math.round(Number(form.limits.minSpacingMs || 0)) },
       }), [form])
 
-      // The assistant mailbox is not the human's own address, so the person
-      // must say where instructions come from — otherwise their own mail reads
-      // as a stranger's and is never answered.
-      const saveOwner = async (accountId = payload.id) => {
-        const owner = String(form.ownerEmail ?? '').trim()
-        if (!owner || !accountId) return
-        const existing = (state?.assistants ?? []).find(a => a.accountId === accountId)?.trustedSenders ?? []
-        const list = [...new Set([owner, ...existing])]
-        await api.saveSettings({ accountId, trustedSenders: list })
-      }
-
       const run = async (kind) => {
         setError(''); setNotice(''); setBusy(kind)
         try {
           if (kind === 'save') {
             await api.saveAccount(payload)
-            await saveOwner()
             setNotice('已保存')
             onSaved?.()
           } else {
             const saved = await api.saveAccount(payload)
-            await saveOwner(saved.id)
             const result = await api.testAccount({ accountId: saved.id, channel: 'both' })
             const parts = []
             if (result.checked?.smtp) parts.push(`SMTP: ${result.checked.smtp.ok ? '✓' : '✗ ' + (result.checked.smtp.message || '')}`)
@@ -859,11 +848,6 @@ window.__ModuleLoader__.load({
           h('input', {
             type: 'password', value: form.password, autoComplete: 'new-password',
             onChange: e => set({ password: e.target.value }),
-          })),
-        h(Field, { label: t('ownerEmailLabel'), help: t('ownerEmailHelp') },
-          h('input', {
-            value: form.ownerEmail, placeholder: 'me@qq.com', autoComplete: 'email',
-            onChange: e => set({ ownerEmail: e.target.value }),
           })),
         h('details', { className: 'dm-advanced' },
           h('summary', null, t('advanced')),
@@ -1467,10 +1451,19 @@ window.__ModuleLoader__.load({
       const accounts = state?.accounts ?? []
       const [form, setForm] = useState({ accountId: accounts[0]?.id ?? '', email: '' })
       const [busy, setBusy] = useState('')
+      const [notice, setNotice] = useState('')
       const add = async () => {
         setBusy('add')
-        try { await api.blockSender({ accountId: form.accountId, email: form.email }); setForm({ ...form, email: '' }); onChanged?.() }
-        catch (e) { setError?.(e.message) } finally { setBusy('') }
+        try {
+          const result = await api.blockSender({ accountId: form.accountId, emails: form.email })
+          const parts = []
+          if (result.added?.length) parts.push(`${t('blockedAdded')} ${result.added.length}`)
+          if (result.already?.length) parts.push(`${t('blockedAlready')} ${result.already.length}`)
+          if (result.invalid?.length) parts.push(`${t('blockedInvalid')}：${result.invalid.join('、')}`)
+          setNotice(parts.join(' · ') || t('blockedNothing'))
+          if (result.added?.length) setForm({ ...form, email: '' })
+          onChanged?.()
+        } catch (e) { setError?.(e.message) } finally { setBusy('') }
       }
       const remove = async (row) => {
         setBusy(row.email)
@@ -1487,13 +1480,20 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dm-muted' }, `${row.accountId}${row.reason ? ` · ${row.reason}` : ''}`)),
             h('div', { className: 'dm-badges' },
               h(Button, { kind: 'ghost', disabled: busy === row.email, onClick: () => remove(row) }, t('unblock')))))),
-        h('div', { className: 'dm-row' },
+        notice ? h('div', { className: 'dm-note dm-note-good' }, notice) : null,
+        h('div', { className: 'dm-blocked-form' },
           accounts.length > 1
             ? h('select', { value: form.accountId, onChange: e => setForm({ ...form, accountId: e.target.value }) },
               accounts.map(a => h('option', { key: a.id, value: a.id }, a.email ?? a.id)))
             : null,
-          h('input', { className: 'dm-grow', placeholder: t('blockPlaceholder'), value: form.email, onChange: e => setForm({ ...form, email: e.target.value }) }),
-          h(Button, { kind: 'primary', disabled: busy === 'add' || !form.email.trim() || !form.accountId, onClick: add }, t('blockAdd'))))
+          h('textarea', {
+            rows: 2, className: 'dm-grow',
+            placeholder: t('blockPlaceholder'), value: form.email,
+            onChange: e => setForm({ ...form, email: e.target.value }),
+          }),
+          h('div', { className: 'dm-row' },
+            h('span', { className: 'dm-help' }, t('blockFormat')),
+            h(Button, { kind: 'primary', disabled: busy === 'add' || !form.email.trim() || !form.accountId, onClick: add }, t('blockAdd')))))
     }
 
     function RecentEmails({ api, t, state, onChanged }) {
@@ -1692,6 +1692,7 @@ window.__ModuleLoader__.load({
         disclosure: current?.disclosure !== false,
         draftFirst: current?.draftFirst === true,
         memory: current?.memory !== false,
+        ownerEmail: (current?.trustedSenders ?? []).join(', '),
       })
       const [form, setForm] = useState(initial)
       useEffect(() => { setForm(initial()) }, [accountId])
@@ -1703,7 +1704,11 @@ window.__ModuleLoader__.load({
       const saveSettings = async () => {
         setBusy('save'); setError(''); setNotice('')
         try {
-          await api.saveSettings({ ...form, accountId })
+          await api.saveSettings({
+            ...form,
+            trustedSenders: String(form.ownerEmail ?? '').split(/[\s,;，；]+/).map(x => x.trim()).filter(Boolean),
+            accountId,
+          })
           setNotice(t('saved')); onChanged?.()
         } catch (e) { setError(e.message) } finally { setBusy('') }
       }
@@ -1750,11 +1755,10 @@ window.__ModuleLoader__.load({
             h('input', { type: 'checkbox', checked: form.memory, onChange: e => set({ memory: e.target.checked }) }),
             h('span', null, t('memoryLabel'))),
           h(Field, { label: t('ownerWhoLabel'), help: t('ownerWhoHelp') },
-            (state?.doctor?.owners ?? []).length
-              ? h('div', { className: 'dm-owners' }, (state.doctor.owners).map(o =>
-                h('span', { className: 'dm-chip', key: o.address },
-                  o.source === 'personal' ? `${o.address} · ${t('ownerPersonal')}` : o.address)))
-              : h('div', { className: 'dm-note dm-note-warn' }, t('ownerNone'))),
+            h('input', {
+              value: form.ownerEmail, placeholder: '1759279542@qq.com', autoComplete: 'email',
+              onChange: e => set({ ownerEmail: e.target.value }),
+            })),
           h(Field, { label: t('selfIntroLabel'), help: t('selfIntroHelp') },
             h('input', { value: form.selfIntro, onChange: e => set({ selfIntro: e.target.value }), placeholder: t('selfIntroPh') })),
           h('div', { className: 'dm-grid2' },
