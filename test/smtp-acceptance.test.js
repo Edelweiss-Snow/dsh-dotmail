@@ -98,3 +98,49 @@ test('real SMTP wire dialog: SMTP accept returns accepted recipient, headers and
   assert.equal(JSON.stringify(audit).includes('Hi Alice'), false)
   writeFileSync(path.join(dir, 'test-proof.txt'), `SMTP messages accepted and parsed: ${received.length}\n`)
 })
+
+test('a reply copy to the owner actually reaches the wire (cc is not dropped)', async t => {
+  const received = []
+  const server = new SMTPServer({
+    authMethods: ['PLAIN'],
+    allowInsecureAuth: true,
+    disabledCommands: ['STARTTLS'],
+    onAuth: (_auth, _session, callback) => callback(null, { user: 'u' }),
+    onData(stream, session, callback) {
+      let raw = ''
+      stream.setEncoding('utf8')
+      stream.on('data', chunk => { raw += chunk })
+      stream.on('end', () => { received.push({ raw, envelope: session.envelope }); callback() })
+    },
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  t.after(() => new Promise(resolve => server.close(resolve)))
+
+  const port = server.server.address().port
+  const account = {
+    id: 'test', email: 'owner@example.test', login: 'owner@example.test', name: '',
+    smtp: { host: '127.0.0.1', port, secure: false, requireTls: false, rejectUnauthorized: false },
+    imap: { host: '127.0.0.1', port: 1, secure: false, requireTls: false, rejectUnauthorized: false },
+  }
+  const info = await new SmtpTransport().send({
+    account, password: 'unused',
+    message: {
+      to: 'alice@example.test', cc: ['owner@example.test'],
+      subject: 'Re: booking', body: 'answered by the assistant',
+      messageId: '<reply-1@dsh-dotmail.local>', inReplyTo: '<in-1@example.test>',
+      references: ['<in-1@example.test>'], campaignId: 'task:t1',
+    },
+  })
+  assert.equal(received.length, 1)
+  const parsed = await simpleParser(received[0].raw)
+  assert.deepEqual(parsed.to.value.map(v => v.address), ['alice@example.test'])
+  assert.deepEqual(parsed.cc.value.map(v => v.address), ['owner@example.test'], 'the owner copy is on the wire')
+  assert.deepEqual(received[0].envelope.rcptTo.map(x => x.address).sort(),
+    ['alice@example.test', 'owner@example.test'], 'the envelope carries both recipients')
+  assert.equal(parsed.subject, 'Re: booking')
+  assert.match(parsed.text, /answered by the assistant/)
+  assert.equal(info.accepted.length, 2)
+})

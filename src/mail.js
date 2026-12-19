@@ -63,6 +63,9 @@ export class SmtpTransport {
       const info = await transport.sendMail({
         from: account.name ? { name: oneLine(account.name), address: account.email } : account.email,
         to: message.to,
+        // A reply copy to the owner is built by the engine; dropping it here
+        // would silently break "cc me on every answer".
+        ...(Array.isArray(message.cc) && message.cc.length ? { cc: message.cc } : {}),
         subject: message.subject,
         text: message.body,
         messageId: message.messageId,
