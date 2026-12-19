@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.3 — 2026-12-19
+
+Audit pass after the account-store bug, focused on the gap that let it through: tests that ran against stub engines.
+
+- **Fixed: panel error codes were served as HTTP 500.** `ACCOUNT_MANAGED_BY_CONFIG`, `CAMPAIGN_CANCELLED`, `CAMPAIGN_LIMIT`, `SUPPRESSED` and `ACCOUNT_UNAVAILABLE` now return 409, `USER_REQUIRED` 403, `UNTHREADABLE_REPLY` 400, `UI_ACCOUNTS_UNAVAILABLE` 503. The codes were already typed; only the status mapping was missing them.
+- **Fixed: the compose screen opened in `batch` approval.** The panel now defaults to `per_message`, matching the engine default and the "one human decision per message" design. Batch stays available but is an explicit choice, and the safer radio is listed first.
+- **Fixed: the follow-up heading promised days while the field takes hours** (the tooltip and the engine's 1–720 hour range always disagreed with it).
+- Tests: a real-engine route suite that drives every panel endpoint end to end (statistically the class of test that would have caught the `uiAccounts` bug — verified by deliberately breaking a wiring and watching it fail), a client/server contract test that feeds real server payloads into the real React components, and a test pinning the compose approval default (42 total).
+
 ## 0.2.2 — 2026-12-19
 
 - **Fixed: saving a mailbox from the panel always failed** with "The Dotmail panel account store is not configured". `DotmailEngine`'s constructor never accepted the injected `uiAccounts` provider, so every panel save/delete hit the fail-closed branch. The existing HTTP test used a stub engine and could not see the wiring bug.

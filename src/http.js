@@ -8,8 +8,13 @@ const SAFE_METHODS = new Set(['GET', 'HEAD'])
 
 function failForStatus(code, fallback) {
   if (['CAMPAIGN_NOT_FOUND', 'REPLY_NOT_FOUND', 'ACCOUNT_NOT_FOUND', 'NO_REPLY'].includes(code)) return 404
-  if (code === 'ACCOUNT_IN_USE' || code === 'ACCOUNT_ID_CONFLICT' || code === 'APPROVAL_STALE') return 409
-  if (code === 'DOTMAIL_UNAVAILABLE' || code === 'CREDENTIAL_WRITE_FAILED') return 503
+  if (['ACCOUNT_IN_USE', 'ACCOUNT_ID_CONFLICT', 'ACCOUNT_MANAGED_BY_CONFIG', 'APPROVAL_STALE', 'STALE_STATE',
+    'CAMPAIGN_CANCELLED', 'CAMPAIGN_LIMIT', 'SUPPRESSED', 'ACCOUNT_UNAVAILABLE'].includes(code)) return 409
+  if (code === 'USER_REQUIRED') return 403
+  if (code === 'UNTHREADABLE_REPLY') return 400
+  if (['DOTMAIL_UNAVAILABLE', 'CREDENTIAL_WRITE_FAILED', 'UI_ACCOUNTS_UNAVAILABLE'].includes(code)) return 503
+  // STORE_UNREADABLE / STORE_WRITE_FAILED stay 500: the local state store is the
+  // server's own problem, not something the caller can correct.
   return fallback
 }
 

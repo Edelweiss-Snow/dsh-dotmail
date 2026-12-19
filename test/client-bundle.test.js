@@ -257,3 +257,63 @@ test('account form: typing a known mailbox domain fills the servers, presets swi
   else delete globalThis.navigator
   delete globalThis.IS_REACT_ACT_ENVIRONMENT
 })
+
+test('compose defaults to per-message approval so a new send never starts in batch mode', async () => {
+  const { registrations } = loadClientBundle()
+  const { Compose } = registrations[0].exports
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://127.0.0.1:57901/' })
+  const hadNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const previous = { window: globalThis.window, document: globalThis.document }
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true, writable: true })
+  dom.window.HTMLElement.prototype.scrollIntoView = () => {}
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { createRoot } = await import('react-dom/client')
+  const { act } = await import('react')
+
+  const created = []
+  const api = { createCampaign: async (body) => { created.push(body); return { campaignId: 'cmp_1', added: [] } } }
+  const state = { accounts: [{ id: 'work', email: 'me@163.com', name: 'Me', ready: true }] }
+  const root = createRoot(document.getElementById('root'))
+  await act(async () => {
+    root.render(React.createElement(Compose, { api, t: key => key, state, onCreated: () => {} }))
+  })
+
+  const radios = [...document.querySelectorAll('input[type=radio]')]
+  assert.equal(radios.length, 2)
+  assert.equal(radios[0].checked, true, 'first radio is the default')
+  assert.match(radios[0].parentElement.textContent, /逐封/, 'the default is per-message approval')
+  assert.equal(radios[1].checked, false, 'batch is opt-in only')
+
+  const setValue = async (element, value) => {
+    await act(async () => {
+      const proto = element.tagName === 'TEXTAREA' ? dom.window.HTMLTextAreaElement.prototype : dom.window.HTMLInputElement.prototype
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(element, value)
+      element.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    })
+  }
+  const textareas = [...document.querySelectorAll('textarea')]
+  await setValue(document.querySelector('input[placeholder="{{name}}，周五晚餐？"]'), '周末有空吗')
+  await setValue(textareas[0], '你好 {{name}}，周末有空吗？')
+  await setValue(textareas[1], 'alice@example.test, Alice')
+
+  const submit = [...document.querySelectorAll('button')].find(b => b.textContent === 'createDrafts')
+  assert.ok(submit, 'the create button exists')
+  await act(async () => {
+    submit.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    await new Promise(r => setTimeout(r, 0))
+  })
+  assert.equal(created.length, 1, 'the draft request was sent')
+  assert.equal(created[0].policy.approvalMode, 'per_message', 'the panel asks the engine for per-message approval')
+  assert.equal(created[0].recipients[0].email, 'alice@example.test')
+
+  await act(async () => { root.unmount() })
+  await new Promise(r => setTimeout(r, 0))
+  globalThis.window = previous.window
+  globalThis.document = previous.document
+  if (hadNavigator) Object.defineProperty(globalThis, 'navigator', hadNavigator)
+  else delete globalThis.navigator
+  delete globalThis.IS_REACT_ACT_ENVIRONMENT
+})

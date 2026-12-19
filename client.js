@@ -50,7 +50,7 @@ window.__ModuleLoader__.load({
       subject: '主题',
       bodyLabel: '正文',
       bodyHelp: '可用 {{name}}、{{email}} 和自定义变量，例如 {{venue}}。缺变量会直接报错，不会发出空白称呼。',
-      followUp: '几天没回复后提醒一次（留空则不发提醒）',
+      followUp: '多久没回复后提醒一次（填小时；留空则不发提醒）',
       followUpDays: '提醒间隔（小时）',
       followUpSubject: '提醒主题',
       followUpBody: '提醒正文',
@@ -683,7 +683,7 @@ window.__ModuleLoader__.load({
       const accounts = (state?.accounts ?? []).filter(a => a.ready)
       const [form, setForm] = useState({
         accountId: accounts[0]?.id ?? '', name: '', subject: '', body: '', recipients: '',
-        followUpHours: '', followUpSubject: '', followUpBody: '', approvalMode: 'batch',
+        followUpHours: '', followUpSubject: '', followUpBody: '', approvalMode: 'per_message',
       })
       const [parsed, setParsed] = useState({ recipients: [], errors: [] })
       const [busy, setBusy] = useState(false)
@@ -730,11 +730,11 @@ window.__ModuleLoader__.load({
           h('h4', { className: 'dm-subhead' }, '批准方式'),
           h('div', { className: 'dm-inline' },
             h('label', { className: 'dm-inline' },
-              h('input', { type: 'radio', checked: form.approvalMode === 'batch', onChange: () => set({ approvalMode: 'batch' }) }),
-              h('span', null, '批量确认（一次显示最多 4 封完整草稿）')),
-            h('label', { className: 'dm-inline' },
               h('input', { type: 'radio', checked: form.approvalMode === 'per_message', onChange: () => set({ approvalMode: 'per_message' }) }),
-              h('span', null, '逐封确认（更稳）'))),
+              h('span', null, '逐封确认（推荐，每封单独批准）')),
+            h('label', { className: 'dm-inline' },
+              h('input', { type: 'radio', checked: form.approvalMode === 'batch', onChange: () => set({ approvalMode: 'batch' }) }),
+              h('span', null, '批量确认（一次最多 4 封，需完整展开核对）'))),
           h('h4', { className: 'dm-subhead' }, t('followUp')),
           h('div', { className: 'dm-grid3' },
             h(Field, { label: t('followUpDays') }, h('input', { type: 'number', min: 1, max: 720, value: form.followUpHours, onChange: e => set({ followUpHours: e.target.value }) })),
@@ -919,6 +919,7 @@ window.__ModuleLoader__.load({
     module.exports.Compose = Compose
     module.exports.parseRecipients = parseRecipients
     module.exports.AccountForm = AccountForm
+    module.exports.CampaignPanel = CampaignPanel
     return module.exports
   },
   meta: () => ({
