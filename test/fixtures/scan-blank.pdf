@@ -1,0 +1,32 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Length 22 >>
+stream
+q 200 0 0 200 0 0 cm Q
+endstream
+endobj
+3 0 obj
+<< /Type /Page /Parent 4 0 R /Resources << /Font << /F1 1 0 R >> >> /Contents 2 0 R >>
+endobj
+4 0 obj
+<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>
+endobj
+5 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000079 00000 n 
+0000000151 00000 n 
+0000000253 00000 n 
+0000000312 00000 n 
+trailer
+<< /Size 6 /Root 5 0 R >>
+startxref
+361
+%%EOF

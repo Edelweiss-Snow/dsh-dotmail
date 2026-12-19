@@ -36,10 +36,8 @@ test('plain text, csv and html are read without touching a zip parser', () => {
 })
 
 test('unreadable formats say so instead of pretending the file was empty', () => {
-  const pdf = extractText({ filename: 'quote.pdf', contentType: 'application/pdf', data: Buffer.from('%PDF-1.4 ...') })
-  assert.equal(pdf.kind, 'pdf')
-  assert.equal(pdf.text, '')
-  assert.match(pdf.note, /PDF/)
+  const junk = extractText({ filename: 'quote.pdf', contentType: 'application/pdf', data: Buffer.from('%PDF-1.4 ...') })
+  assert.equal(junk.kind, 'pdf_scan', 'a PDF without text is reported as a scan, not as empty')
 
   const image = extractText({ filename: 'scan.jpg', contentType: 'image/jpeg', data: Buffer.from([0xff, 0xd8]) })
   assert.equal(image.kind, 'image')
@@ -67,4 +65,26 @@ test('the zip reader and xml flattener do what the office formats need', () => {
   assert.ok(files.has('xl/worksheets/sheet1.xml'))
   assert.equal(xmlToText('<w:p>一</w:p><w:p>二</w:p>'), '一\n二')
   assert.equal(xmlToText('<w:tc>甲</w:tc><w:tc>乙</w:tc>', { paragraph: /$^/ }), '甲\t乙')
+})
+
+test('a Chinese text PDF is read through its own ToUnicode table', () => {
+  const out = extractText({ filename: 'quote-pine.pdf', contentType: 'application/pdf', data: fixture('quote-pine.pdf') })
+  assert.equal(out.kind, 'pdf')
+  assert.match(out.text, /报价单/)
+  assert.match(out.text, /彩色画册 A4 500 本/)
+  assert.match(out.text, /6250\.00 元/)
+  assert.match(out.text, /交期 7 个工作日/)
+})
+
+test('a plain PDF keeps its line breaks between Tj runs', () => {
+  const out = extractText({ filename: 'invoice-ash.pdf', contentType: 'application/pdf', data: fixture('invoice-ash.pdf') })
+  assert.equal(out.kind, 'pdf')
+  assert.equal(out.text, 'Invoice 2026-01\nTotal: 6250.00 CNY')
+})
+
+test('a scanned PDF admits it has no text instead of returning noise', () => {
+  const out = extractText({ filename: 'scan-blank.pdf', contentType: 'application/pdf', data: fixture('scan-blank.pdf') })
+  assert.equal(out.kind, 'pdf_scan')
+  assert.equal(out.text, '')
+  assert.match(out.note, /扫描件/)
 })

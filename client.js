@@ -48,6 +48,8 @@ window.__ModuleLoader__.load({
       accountId: '账号标识',
       accountIdHelp: '小写字母、数字、- 或 _，例如 work',
       accountEmail: '邮箱地址',
+      ownerEmailLabel: '你的私人邮箱',
+      ownerEmailHelp: '这是你本人的邮箱。从这个地址发来的信算你下的指令；不填的话，你自己发来的信会被当成陌生人。',
       accountName: '发件人名称',
       accountLogin: '登录用户名（可留空）',
       accountPassword: '密码或应用专用密码',
@@ -315,6 +317,8 @@ window.__ModuleLoader__.load({
       blockAdd: 'Block', unblock: 'Unblock',
       noAccounts: 'No mailbox yet. Add one before sending or receiving.', addAccount: 'Add mailbox',
       accountId: 'Account id', accountIdHelp: 'lowercase letters, digits, - or _', accountEmail: 'Email address',
+      ownerEmailLabel: 'Your personal address',
+      ownerEmailHelp: 'The mailbox that belongs to you. Mail from it counts as your instruction; without it your own mail reads as a stranger\'s.',
       accountName: 'Sender name', accountLogin: 'Login (optional)', accountPassword: 'Password or app password',
       passwordKeep: 'Leave blank to keep the saved password', smtpSection: 'SMTP (sending)', imapSection: 'IMAP (receiving, optional)',
       host: 'Host', port: 'Port', secure: 'TLS (usually 465/993)', requireTlsHelp: '587 usually means TLS off + STARTTLS required',
@@ -641,7 +645,7 @@ window.__ModuleLoader__.load({
     ]
 
     const EMPTY_ACCOUNT = {
-      id: '', email: '', name: '', login: '', password: '', provider: null, providerAuto: false,
+      id: '', email: '', name: '', login: '', password: '', ownerEmail: '', provider: null, providerAuto: false,
       smtp: { host: '', port: 465, secure: true, requireTls: false },
       imap: { enabled: false, host: '', port: 993, secure: true, requireTls: false },
       limits: { dailyLimit: 20, minSpacingMs: 30000 },
@@ -665,7 +669,7 @@ window.__ModuleLoader__.load({
       return null
     }
 
-    function AccountForm({ api, t, initial, onSaved, onCancel }) {
+    function AccountForm({ api, t, state, initial, onSaved, onCancel }) {
       const [form, setForm] = useState(() => {
         const base = JSON.parse(JSON.stringify(EMPTY_ACCOUNT))
         if (!initial) return base
@@ -673,6 +677,7 @@ window.__ModuleLoader__.load({
         const known = PROVIDERS.find(p => p.smtp && p.smtp.host === smtp.host)
         return {
           ...base, id: initial.id, email: initial.email, name: initial.name || '', login: initial.account?.login || '',
+          ownerEmail: initial.ownerEmail || '',
           provider: known ? known.key : 'custom',
           smtp,
           imap: { ...base.imap, enabled: Boolean(initial.account?.imap), ...(initial.account?.imap || {}) },
@@ -751,15 +756,28 @@ window.__ModuleLoader__.load({
         limits: { dailyLimit: Number(form.limits.dailyLimit), minSpacingMs: Math.round(Number(form.limits.minSpacingMs || 0)) },
       }), [form])
 
+      // The assistant mailbox is not the human's own address, so the person
+      // must say where instructions come from — otherwise their own mail reads
+      // as a stranger's and is never answered.
+      const saveOwner = async (accountId = payload.id) => {
+        const owner = String(form.ownerEmail ?? '').trim()
+        if (!owner || !accountId) return
+        const existing = (state?.assistants ?? []).find(a => a.accountId === accountId)?.trustedSenders ?? []
+        const list = [...new Set([owner, ...existing])]
+        await api.saveSettings({ accountId, trustedSenders: list })
+      }
+
       const run = async (kind) => {
         setError(''); setNotice(''); setBusy(kind)
         try {
           if (kind === 'save') {
             await api.saveAccount(payload)
+            await saveOwner()
             setNotice('已保存')
             onSaved?.()
           } else {
             const saved = await api.saveAccount(payload)
+            await saveOwner(saved.id)
             const result = await api.testAccount({ accountId: saved.id, channel: 'both' })
             const parts = []
             if (result.checked?.smtp) parts.push(`SMTP: ${result.checked.smtp.ok ? '✓' : '✗ ' + (result.checked.smtp.message || '')}`)
@@ -791,6 +809,11 @@ window.__ModuleLoader__.load({
           h('input', {
             type: 'password', value: form.password, autoComplete: 'new-password',
             onChange: e => set({ password: e.target.value }),
+          })),
+        h(Field, { label: t('ownerEmailLabel'), help: t('ownerEmailHelp') },
+          h('input', {
+            value: form.ownerEmail, placeholder: 'me@qq.com', autoComplete: 'email',
+            onChange: e => set({ ownerEmail: e.target.value }),
           })),
         h('details', { className: 'dm-advanced' },
           h('summary', null, t('advanced')),
@@ -1816,7 +1839,13 @@ window.__ModuleLoader__.load({
               ? h('div', { ref: accountFormRef },
                 h(Card, { title: editing ? `编辑 ${editing.email}` : t('addAccount') },
                   h(AccountForm, {
-                    api, t, initial: editing,
+                    api, t, state,
+                    initial: editing
+                      ? {
+                        ...editing,
+                        ownerEmail: (state?.assistants ?? []).find(a => a.accountId === editing.id)?.trustedSenders?.[0] ?? '',
+                      }
+                      : null,
                     onSaved: async () => { setAddingAccount(false); setEditing(null); await refresh() },
                     onCancel: () => { setAddingAccount(false); setEditing(null) },
                   })))

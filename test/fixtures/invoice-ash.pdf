@@ -1,0 +1,32 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Length 79 >>
+stream
+BT /F1 12 Tf 72 720 Td (Invoice 2026-01) Tj 0 -18 Td (Total: 6250.00 CNY) Tj ET
+endstream
+endobj
+3 0 obj
+<< /Type /Page /Parent 4 0 R /Resources << /Font << /F1 1 0 R >> >> /Contents 2 0 R >>
+endobj
+4 0 obj
+<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>
+endobj
+5 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000079 00000 n 
+0000000208 00000 n 
+0000000310 00000 n 
+0000000369 00000 n 
+trailer
+<< /Size 6 /Root 5 0 R >>
+startxref
+418
+%%EOF

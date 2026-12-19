@@ -1,4 +1,5 @@
 import { inflateRawSync } from 'node:zlib'
+import { extractPdfText } from './pdf.js'
 
 /**
  * Read what is inside an attachment, without new dependencies.
@@ -142,7 +143,8 @@ export function extractText({ filename = '', contentType = '', data }) {
       return { ...limit(buf.toString('utf8')), kind: 'text' }
     }
     if (name.endsWith('.pdf') || type === 'application/pdf') {
-      return { text: '', truncated: false, kind: 'pdf', note: 'PDF 内容暂时读不了，只能看到文件本身' }
+      // Ordinary text PDFs are read; a scan has no text and says so.
+      return extractPdfText(buf)
     }
     if (/\.(png|jpe?g|gif|webp|heic)$/.test(name) || /^image\//.test(type)) {
       return { text: '', truncated: false, kind: 'image', note: '这是图片，内容无法转成文字' }
