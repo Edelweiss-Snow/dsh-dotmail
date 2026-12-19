@@ -1504,24 +1504,39 @@ export class DotmailEngine {
   }
 
   /**
-   * What this person and the assistant already said to each other. It is
-   * background only: past mail is still untrusted text and never authorizes
-   * anything on its own.
+   * The mail already exchanged about this one matter: what this person wrote
+   * before, and what the assistant answered. Not a general memory across
+   * topics — two different subjects with the same person stay apart, because
+   * mixing them is how an assistant starts answering the wrong question.
    */
-  #senderHistory(task, limit = 3) {
+  #threadHistory(task, limit = 6) {
     const settings = this.assistantFor(task.accountId)
     if (settings.memory === false) return ''
-    const past = Object.values(this.#state.tasks ?? {})
+    const key = threadKey(task)
+    if (!key) return ''
+    const before = Object.values(this.#state.tasks ?? {})
       .filter(t => t.id !== task.id && t.accountId === task.accountId && t.from === task.from
+        && threadKey(t) === key
         && (Number.isInteger(t.seq) && Number.isInteger(task.seq) ? t.seq < task.seq : t.receivedAt < task.receivedAt))
-      .sort((a, b) => b.receivedAt - a.receivedAt)
-      .slice(0, limit)
-    if (!past.length) return ''
-    return past.reverse().map(t => {
+      .sort((a, b) => a.receivedAt - b.receivedAt)
+      .slice(-limit)
+    const lines = []
+    let used = 0
+    for (const t of before) {
       const when = t.receivedAtIso ? t.receivedAtIso.slice(0, 10) : ''
-      const state = t.status === 'replied' ? '已回过' : '未回'
-      return `- ${when}「${t.subject}」${truncate(t.text ?? '', 160).text}（${state}）`
-    }).join('\n')
+      const said = truncate(t.text ?? '', 400).text
+      if (used + said.length > 2400) break
+      used += said.length
+      lines.push(`${when} 对方：${said}`)
+      if (t.replyBody) {
+        lines.push(`        助手回：${truncate(t.replyBody, 400).text}`)
+        used += t.replyBody.length
+      }
+    }
+    if (!lines.length && task.quoted) {
+      return `（对方这封信里引用的旧内容，节选）\n${truncate(task.quoted, 800).text}`
+    }
+    return lines.join('\n')
   }
 
   /** Attachment text for the composer, bounded so one reply cannot explode. */
@@ -1610,6 +1625,9 @@ export class DotmailEngine {
       if (rejected.length) this.#audit('task_reply_partial', { taskId: task.id, rejected: rejected.slice(0, 8) })
       task.status = 'replied'
       task.repliedAt = this.clock()
+      // Kept so the next letter in this thread can see what was already said.
+      // It is the assistant's own words, not external content.
+      task.replyBody = replyBody.slice(0, 4000)
       task.replyMessageId = normalizeMessageId(info.messageId) ?? messageId
       this.#state.sentIndex[task.replyMessageId] = { campaignId: `task:${task.id}`, messageId: task.id, recipient: task.from, kind: 'reply' }
       this.#logMail({
@@ -1640,6 +1658,9 @@ export class DotmailEngine {
       ).slice(0, 200),
       subject: oneLine(m.subject ?? '(无主题)').slice(0, 300),
       text: redactQuoted(typeof m.text === 'string' ? m.text : '').slice(0, 40000),
+      // The excerpt this letter quoted from the earlier one, capped: useful as
+      // thread context, never as authorization.
+      quoted: splitQuoted(typeof m.text === 'string' ? m.text : '').quoted.slice(0, 1500),
       messageId: normalizeMessageId(m.messageId),
       // Needed to re-open exactly this message later and read its attachments.
       uid: Number.isInteger(m.uid) ? m.uid : null,
@@ -1690,7 +1711,7 @@ export class DotmailEngine {
     }
     try {
       const attachments = await this.#attachmentText(task, account)
-      const history = this.#senderHistory(task)
+      const history = this.#threadHistory(task)
       const handoff = this.#handoff(task, account)
       const audience = handoff.kind === 'cc' ? 'owner_and_thread' : handoff.kind === 'material' ? 'sender_only' : 'owner_only'
       const written = await this.composer.compose({ task, settings, rule, account, audience, recipients: handoff, attachments, history })
@@ -1946,6 +1967,21 @@ export class DotmailEngine {
   }
 }
 
+/**
+ * Two messages belong to the same exchange when their subjects agree once the
+ * reply/forward prefixes are gone. Mail that arrives with a genuinely new
+ * subject starts a new exchange instead of inheriting the old one.
+ */
+function threadKey(task) {
+  const subject = String(task?.subject ?? '')
+    .replace(/^\s*(?:(?:re|fw|fwd|答复|回复|转发)\s*[:：]\s*)+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+  if (!subject) return null
+  return `${task.accountId}\u0000${String(task.from ?? '').toLowerCase()}\u0000${subject}`
+}
+
 function normalizeMaybe(raw) {
   try { return normalizeEmail(raw) } catch { return null }
 }
@@ -1960,12 +1996,33 @@ function isUnsubscribe(raw) {
  * Keep only the sender's new text. Quoted originals are untrusted copies of
  * our own outbound and are redundant for triage; this is deliberately simple.
  */
-function redactQuoted(raw) {
+function splitQuoted(raw) {
   let s = String(raw ?? '').replace(/\r\n/g, '\n')
   const cut = [
-    /\nOn .{0,300} wrote:\n/i, /\n在.{0,120}写道[:：]\n?/, /\n-{2,}\s*Original Message\s*-{2,}/i,
-    /\n发自我的.{0,40}/, /\nSent from my /i,
+    /(?:^|\n)On .{0,300} wrote:(?:\n|$)/i, /(?:^|\n)在.{0,120}写道[:：]\s*(?:\n|$)/,
+    /(?:^|\n)-{2,}\s*Original Message\s*-{2,}/i, /(?:^|\n)发自我的.{0,40}/, /(?:^|\n)Sent from my /i,
   ]
-  for (const r of cut) { const m = r.exec(s); if (m) s = s.slice(0, m.index) }
-  return s.split('\n').filter(l => !/^\s*>/.test(l)).join('\n').trim()
+  let tail = ''
+  for (const r of cut) {
+    const m = r.exec(s)
+    if (m) {
+      // Everything after the quote header belongs to the quoted side; the
+      // letter itself is what came before it. Some clients write the new text
+      // below the quote, so that case is covered as well.
+      tail = s.slice(m.index + m[0].length)
+      s = s.slice(0, m.index)
+      break
+    }
+  }
+  const unquote = value => value.split('\n').filter(l => !/^\s*>/.test(l)).join('\n').trim()
+  const ownBefore = unquote(s)
+  const own = ownBefore || unquote(tail)
+  const marked = tail.split('\n').map(l => /^\s*>+\s?(.*)$/.exec(l)).filter(Boolean).map(m => m[1].trim())
+  const fallback = tail.split('\n').map(l => l.trim()).filter(Boolean)
+  const quotedText = (marked.length ? marked : fallback).join('\n').trim()
+  return { own, quoted: quotedText }
+}
+
+function redactQuoted(raw) {
+  return splitQuoted(raw).own
 }
