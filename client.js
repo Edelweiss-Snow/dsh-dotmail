@@ -171,6 +171,12 @@ window.__ModuleLoader__.load({
       addToList: '添加这些收件人',
       recipientCount: '位收件人',
       attachHint: '可选，最多 5 个文件',
+      statusNeedsApproval: '待批准',
+      statusActive: '发送中',
+      statusCompleted: '已完成',
+      statusCancelled: '已取消',
+      statusClosed: '已结束',
+      statusEmpty: '空',
       composeHead: '写邮件',
       modePerMessageShort: '逐封确认',
       modeBatchShort: '批量确认',
@@ -273,6 +279,12 @@ window.__ModuleLoader__.load({
       addToList: 'Add these recipients',
       recipientCount: 'recipients',
       attachHint: 'Optional, up to 5 files',
+      statusNeedsApproval: 'Needs approval',
+      statusActive: 'Sending',
+      statusCompleted: 'Completed',
+      statusCancelled: 'Cancelled',
+      statusClosed: 'Closed',
+      statusEmpty: 'Empty',
       composeHead: 'New message',
       modePerMessageShort: 'One by one',
       modeBatchShort: 'Batch',
@@ -358,6 +370,8 @@ window.__ModuleLoader__.load({
       draft: t('pending'), approved: t('approved'), sent: t('sent'), failed: t('failed'),
       uncertain: t('uncertain'), cancelled: t('cancel'), retryable: t('pending'), sending: t('approved'),
       new: t('newReplies'), drafted: t('replyDrafted'),
+      needs_approval: t('statusNeedsApproval'), active: t('statusActive'),
+      completed: t('statusCompleted'), closed: t('statusClosed'), empty: t('statusEmpty'),
     })[status] ?? status
 
     function fmtTime(value) {
@@ -731,7 +745,7 @@ window.__ModuleLoader__.load({
         h('strong', null, c.name),
         h('span', { className: 'dm-muted' }, `${c.accountId} · ${fmtTime(c.updatedAt)}`)),
       h('div', { className: 'dm-badges' },
-        h(Badge, { tone: STATUS_TONE[c.status] || 'muted' }, c.status),
+        h(Badge, { tone: STATUS_TONE[c.status] || 'muted' }, statusText(t, c.status)),
         c.pendingDrafts ? h(Badge, { tone: 'warn' }, `${c.pendingDrafts} ${t('pending')}`) : null,
         c.counts?.sent ? h(Badge, { tone: 'good' }, `${c.counts.sent} ${t('sent')}`) : null)))
       const emptyAccounts = accounts.some(a => !a.ready)
@@ -761,7 +775,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dm-stack' },
         h('div', { className: 'dm-row dm-between' },
           h('div', null, h('h2', { className: 'dm-h2' }, campaign.name),
-            h('div', { className: 'dm-muted' }, `${campaign.accountId} · ${campaign.status}`)),
+            h('div', { className: 'dm-muted' }, `${campaign.accountId} · ${statusText(t, campaign.status)}`)),
           h(Button, { kind: 'ghost', onClick: close }, t('close'))),
         h(ErrorNote, { error }),
         campaign.status === 'cancelled'

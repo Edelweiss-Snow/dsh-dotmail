@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.9 — 2026-12-19
+
+- Campaign statuses are translated. The detail header leaked the engine identifier `needs_approval` into the UI; it now shows 待批准, and the overview list uses the same labels (已完成 / 已取消 / 发送中 …).
+- Found by driving the real window: the compose form, the generated draft and the approval card were all exercised end to end in the running app, with a draft staged and waiting for a human tick.
+
 ## 0.2.8 — 2026-12-19
 
 - Iterated against the running app through desktop control instead of guessing. Rendering the panel in place showed the compose card was painted with a translucent surface, so the desktop wallpaper showed through and it read as a draft; it now uses the same opaque layer as the overview cards.
