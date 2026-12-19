@@ -200,6 +200,9 @@ window.__ModuleLoader__.load({
       ccOwnerLabel: '回信时默认抄送我自己',
       assistantNameLabel: '助手叫什么名字',
       assistantNameHelp: '回信里用它自称，默认 Dot',
+      assistantMailbox: '这是哪个助手的邮箱',
+      disclosureLabel: '自动加一行「这是 AI 助手」的说明',
+      disclosureHelp: '固定文案，助手改不了；不需要可以关掉。',
       modelReady: '回信由这个模型写：',
       modelMissing: '没有可用的默认模型，自动回信会全部转为你确认。',
       selfIntroLabel: '自我介绍（放在回信开头）',
@@ -353,6 +356,9 @@ window.__ModuleLoader__.load({
       ccOwnerLabel: 'Copy me on every reply',
       assistantNameLabel: 'Assistant name',
       assistantNameHelp: 'How it refers to itself; Dot by default',
+      assistantMailbox: 'Which assistant mailbox',
+      disclosureLabel: 'Add the "sent by an AI assistant" line',
+      disclosureHelp: 'Fixed wording the assistant cannot edit; turn it off if unneeded.',
       modelReady: 'Replies are written by',
       modelMissing: 'No default model is available, so every auto-reply waits for you.',
       selfIntroLabel: 'Self-introduction (prefixed to replies)',
@@ -1302,31 +1308,40 @@ window.__ModuleLoader__.load({
 
     function AssistantSettings({ api, t, state, onChanged }) {
       const s = state?.settings ?? {}
-      const [form, setForm] = useState({
-        permissionMode: s.permissionMode ?? 'B',
-        ccOwner: s.ccOwner !== false,
-        assistantName: s.assistantName ?? 'Dot',
-        selfIntro: s.selfIntro ?? '',
-        autoReplyDaily: s.autoReplyDaily ?? 20,
+      const assistants = state?.assistants ?? []
+      const accounts = state?.accounts ?? []
+      const [accountId, setAccountId] = useState(assistants[0]?.accountId ?? accounts[0]?.id ?? '')
+      const current = assistants.find(a => a.accountId === accountId) ?? null
+      const initial = () => ({
+        name: current?.name ?? s.assistantName ?? 'Dot',
+        permissionMode: current?.permissionMode ?? 'B',
+        ccOwner: current?.ccOwner !== false,
+        selfIntro: current?.selfIntro ?? '',
+        autoReplyDaily: current?.autoReplyDaily ?? 20,
+        disclosure: current?.disclosure !== false,
       })
+      const [form, setForm] = useState(initial)
+      useEffect(() => { setForm(initial()) }, [accountId])
       const [rule, setRule] = useState({ from: '', subjectContains: '', bodyContains: '', replyBody: '' })
       const [busy, setBusy] = useState('')
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
       const set = patch => setForm(prev => ({ ...prev, ...patch }))
-      const rules = state?.rules ?? []
+      // Instructions belong to one assistant; global ones (no accountId) still
+      // apply everywhere so an existing install keeps working.
+      const rules = (state?.rules ?? []).filter(r => !r.accountId || r.accountId === accountId)
 
       const saveSettings = async () => {
         setBusy('save'); setError(''); setNotice('')
         try {
-          await api.saveSettings(form)
+          await api.saveSettings({ ...form, accountId })
           setNotice(t('saved')); onChanged?.()
         } catch (e) { setError(e.message) } finally { setBusy('') }
       }
       const addRule = async () => {
         setBusy('rule'); setError(''); setNotice('')
         try {
-          await api.saveRule(rule)
+          await api.saveRule({ ...rule, accountId })
           setRule({ from: '', subjectContains: '', bodyContains: '', replyBody: '' })
           setNotice(t('ruleSaved')); onChanged?.()
         } catch (e) { setError(e.message) } finally { setBusy('') }
@@ -1348,6 +1363,13 @@ window.__ModuleLoader__.load({
         notice ? h('div', { className: 'dm-note dm-note-good' }, notice) : null,
         h(Card, { title: t('assistantTitle') },
           h('p', { className: 'dm-help' }, t('assistantHelp')),
+          accounts.length > 1
+            ? h(Field, { label: t('assistantMailbox') },
+                h('select', {
+                  value: accountId,
+                  onChange: e => setAccountId(e.target.value),
+                }, accounts.map(a => h('option', { key: a.id, value: a.id }, `${a.email ?? a.id}${a.name ? ` · ${a.name}` : ''}`))))
+            : (accounts[0] ? h('p', { className: 'dm-help' }, `${t('assistantMailbox')}：${accounts[0].email ?? accounts[0].id}`) : null),
           h('p', { className: `dm-help${state?.assistant?.ready ? '' : ' dm-warn'}` },
             state?.assistant?.ready
               ? `${t('modelReady')} ${state.assistant.provider} / ${state.assistant.model}`
@@ -1361,13 +1383,16 @@ window.__ModuleLoader__.load({
           h('label', { className: 'dm-inline' },
             h('input', { type: 'checkbox', checked: form.ccOwner, onChange: e => set({ ccOwner: e.target.checked }) }),
             h('span', null, t('ccOwnerLabel'))),
+          h('label', { className: 'dm-inline' },
+            h('input', { type: 'checkbox', checked: form.disclosure, onChange: e => set({ disclosure: e.target.checked }) }),
+            h('span', null, t('disclosureLabel'))),
           h(Field, { label: t('selfIntroLabel'), help: t('selfIntroHelp') },
             h('input', { value: form.selfIntro, onChange: e => set({ selfIntro: e.target.value }), placeholder: t('selfIntroPh') })),
           h('div', { className: 'dm-grid2' },
             h(Field, { label: t('autoDailyLabel'), help: t('autoDailyHelp') },
               h('input', { type: 'number', min: 0, max: 500, value: form.autoReplyDaily, onChange: e => set({ autoReplyDaily: Number(e.target.value) }) })),
             h(Field, { label: t('assistantNameLabel'), help: t('assistantNameHelp') },
-              h('input', { value: form.assistantName, onChange: e => set({ assistantName: e.target.value }), placeholder: 'Dot' }))),
+              h('input', { value: form.name, onChange: e => set({ name: e.target.value }), placeholder: 'Dot' }))),
           h('div', { className: 'dm-row' },
             h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: saveSettings }, busy === 'save' ? t('saving') : t('saveSettings')))),
         h(Card, { title: t('rulesTitle') },

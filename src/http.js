@@ -128,7 +128,8 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         const tasks = typeof engine.listTasks === 'function' ? engine.listTasks({ limit: 50 }) : []
         const settings = engine.settings ?? null
         const assistant = typeof engine.assistantStatus === 'function' ? engine.assistantStatus() : null
-        const data = { accounts, campaigns, replies, counts, rules, tasks, settings, assistant, serverNow: new Date().toISOString() }
+        const assistants = typeof engine.listAssistants === 'function' ? engine.listAssistants() : []
+        const data = { accounts, campaigns, replies, counts, rules, tasks, settings, assistants, assistant, serverNow: new Date().toISOString() }
         return sendOk(res, data)
       }
       const body = await readJson(req, route === 'attachments/upload' ? UPLOAD_BODY_LIMIT : BODY_LIMIT)
@@ -169,6 +170,14 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
       }
       if (route === 'settings/save') {
         if (typeof engine.updateSettings !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Settings are not available')
+        if (body.accountId !== undefined && typeof engine.updateAssistantSettings === 'function') {
+          if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId must be a mailbox id')
+          const patch = {}
+          for (const key of ['name', 'selfIntro', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure']) {
+            if (body[key] !== undefined) patch[key] = body[key]
+          }
+          return sendOk(res, await engine.updateAssistantSettings(body.accountId, patch))
+        }
         const patch = {}
         for (const key of ['permissionMode', 'ccOwner', 'assistantName', 'selfIntro', 'autoReplyDaily']) {
           if (body[key] !== undefined) patch[key] = body[key]
@@ -178,7 +187,7 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
       if (route === 'rules/save') {
         if (typeof engine.saveRule !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Rules are not available')
         const input = {}
-        for (const key of ['id', 'enabled', 'from', 'subjectContains', 'bodyContains', 'replySubject', 'replyBody']) {
+        for (const key of ['id', 'enabled', 'from', 'subjectContains', 'bodyContains', 'replySubject', 'replyBody', 'accountId']) {
           if (body[key] !== undefined) input[key] = body[key]
         }
         return sendOk(res, await engine.saveRule(input))

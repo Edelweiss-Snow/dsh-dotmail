@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.3 — 2026-12-19
+
+One mailbox, one assistant. No aliases.
+
+- **Per-mailbox assistant identity**: name, permission mode, self-introduction, daily auto-reply cap and AI disclosure now belong to a mailbox, not to the installation. Global settings remain the defaults, so a single-mailbox setup still needs no configuration.
+- **Fixed AI disclosure line**: every reply carries 「本邮件由 AI 助手自动处理并发送。」 unless that assistant turns it off. The wording is not editable, matching Dotmail's own line.
+- **Standing instructions can be scoped** to one mailbox; unscoped ones still apply everywhere, so existing rules keep working.
+- **Multiple assistants = multiple accounts**: the panel state exposes `assistants`, and with more than one mailbox the settings card switches between them.
+- Researched the real product first and wrote the mapping down: `docs/DOTMAIL-PARITY.md` (sources, capability table, gap list).
+- Tests: 66 pass.
+
 ## 0.3.1 — 2026-12-19
 
 Replies are written by the assistant, not by a template.

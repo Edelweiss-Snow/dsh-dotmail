@@ -21,6 +21,8 @@ function freshState() {
     settings: {},
     rules: {},
     tasks: {},
+    // One assistant per mailbox: the identity that answers mail arriving there.
+    assistants: {},
     audit: [],
   }
 }

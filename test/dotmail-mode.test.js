@@ -175,3 +175,40 @@ test('the panel can tell whether the assistant has a model at all', () => {
   assert.equal(status.ready, true)
   assert.equal(status.provider, 'test')
 })
+
+test('each mailbox has its own assistant, and replies carry the fixed AI disclosure', async () => {
+  const composer = fakeComposer({ body: '收到，我去安排。' })
+  const m = makeEngine({ composer })
+  await m.engine.updateSettings({ permissionMode: 'C' })
+  await m.engine.updateAssistantSettings('test', { name: '小助手', selfIntro: '我是小助手。', autoReplyDaily: 5 })
+
+  const assistant = m.engine.assistantFor('test')
+  assert.equal(assistant.name, '小助手')
+  assert.equal(assistant.selfIntro, '我是小助手。')
+  assert.equal(assistant.autoReplyDaily, 5)
+  assert.equal(assistant.permissionMode, 'C', 'unset fields fall back to the global defaults')
+  assert.equal(assistant.disclosure, true)
+
+  await withInbound(m, incoming({ uid: 31 }))
+  const body = m.smtp.sent[0].body
+  assert.match(body, /^我是小助手。/)
+  assert.match(body, /收到，我去安排。/)
+  assert.match(body, /AI 助手/, 'the disclosure line is present by default')
+
+  // The panel can report every assistant, and the model still writes the text.
+  assert.equal(m.engine.listAssistants().length, 1)
+  assert.equal(m.engine.listAssistants()[0].accountId, 'test')
+})
+
+test('the disclosure can be switched off per assistant, and instructions stay scoped to one mailbox', async () => {
+  const m = makeEngine({ composer: fakeComposer({ body: '好的。' }) })
+  await m.engine.updateAssistantSettings('test', { disclosure: false, permissionMode: 'C' })
+  await withInbound(m, incoming({ uid: 32 }))
+  assert.doesNotMatch(m.smtp.sent[0].body, /AI 助手/)
+
+  const scoped = await m.engine.saveRule({ accountId: 'test', from: 'alice@example.test', replyBody: '只在这个邮箱生效' })
+  assert.equal(m.engine.matchRule({ accountId: 'test', from: 'alice@example.test' })?.id, scoped.id)
+  assert.equal(m.engine.matchRule({ accountId: 'other', from: 'alice@example.test' }), null, 'another mailbox does not inherit it')
+  assert.equal(m.engine.listRules({ accountId: 'test' }).length, 1)
+  await assert.rejects(m.engine.saveRule({ accountId: 'ghost', replyBody: 'x' }), (e) => e.code === 'ACCOUNT_UNAVAILABLE')
+})

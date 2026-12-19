@@ -8,6 +8,9 @@ import {
 
 const MESSAGE_LIMIT = 20000
 const MAX_RETRIES = 3
+// Dotmail stamps every outgoing message with a disclosure the model cannot
+// edit. Ours is equally fixed; only whether it appears is configurable.
+const DISCLOSURE = '本邮件由 AI 助手自动处理并发送。'
 const TRANSIENT = new Set(['ETIMEDOUT', 'ECONNECTION', 'ECONNRESET', 'ECONNREFUSED', 'ESOCKET', 'EAI_AGAIN', 'ENOTFOUND'])
 const PENDING = new Set(['draft', 'approved', 'retryable', 'sending'])
 
@@ -1107,8 +1110,91 @@ export class DotmailEngine {
     return { ready: this.composer.available ? this.composer.available() : true, provider: null, model: null, reason: null }
   }
 
-  listRules() {
+  /**
+   * The identity that answers mail for one mailbox. Settings are per mailbox,
+   * because one mailbox is one assistant: separate accounts, separate
+   * assistants. Global `settings` still provide the defaults, so an install
+   * with a single mailbox never has to configure anything.
+   */
+  assistantFor(accountId) {
+    const defaults = this.settings
+    const raw = this.#state.assistants?.[accountId] ?? {}
+    return {
+      accountId,
+      name: typeof raw.name === 'string' && raw.name.trim() ? oneLine(raw.name).slice(0, 60) : defaults.assistantName,
+      selfIntro: typeof raw.selfIntro === 'string' ? raw.selfIntro : defaults.selfIntro,
+      permissionMode: ['A', 'B', 'C'].includes(raw.permissionMode) ? raw.permissionMode : defaults.permissionMode,
+      ccOwner: raw.ccOwner === undefined ? defaults.ccOwner : raw.ccOwner !== false,
+      autoReplyDaily: Number.isInteger(raw.autoReplyDaily) ? raw.autoReplyDaily : defaults.autoReplyDaily,
+      // Dotmail stamps every message with an AI disclosure that the model
+      // cannot edit. Ours is a fixed line too, switchable per assistant.
+      disclosure: raw.disclosure !== false,
+      updatedAt: raw.updatedAt ?? null,
+    }
+  }
+
+  /** The fixed line that marks a message as written by an assistant. */
+  static get DISCLOSURE() {
+    return DISCLOSURE
+  }
+
+  listAssistants() {
+    return this.listAccounts().map(id => {
+      const account = this.#state.uiAccounts?.[id] ?? null
+      const assistant = this.assistantFor(id)
+      return {
+        accountId: id,
+        email: account?.email ?? null,
+        name: assistant.name,
+        permissionMode: assistant.permissionMode,
+        ccOwner: assistant.ccOwner,
+        autoReplyDaily: assistant.autoReplyDaily,
+        disclosure: assistant.disclosure,
+        selfIntro: assistant.selfIntro,
+      }
+    })
+  }
+
+  async updateAssistantSettings(accountId, patch = {}) {
+    return this.#serial(async () => {
+      if (typeof accountId !== 'string' || !accountId) fail('INVALID_INPUT', 'accountId is required')
+      if (!this.listAccounts().includes(accountId)) fail('ACCOUNT_UNAVAILABLE', `Unknown mailbox: ${accountId}`)
+      if (patch.permissionMode !== undefined && !['A', 'B', 'C'].includes(patch.permissionMode)) {
+        fail('INVALID_INPUT', 'permissionMode must be A, B or C')
+      }
+      if (patch.name !== undefined && (typeof patch.name !== 'string' || patch.name.length > 60)) {
+        fail('INVALID_INPUT', 'name must be a string under 60 characters')
+      }
+      if (patch.selfIntro !== undefined && (typeof patch.selfIntro !== 'string' || patch.selfIntro.length > 2000)) {
+        fail('INVALID_INPUT', 'selfIntro must be a string under 2000 characters')
+      }
+      if (patch.autoReplyDaily !== undefined && (!Number.isInteger(patch.autoReplyDaily) || patch.autoReplyDaily < 0 || patch.autoReplyDaily > 500)) {
+        fail('INVALID_INPUT', 'autoReplyDaily must be an integer from 0 to 500')
+      }
+      if (patch.ccOwner !== undefined && typeof patch.ccOwner !== 'boolean') fail('INVALID_INPUT', 'ccOwner must be true or false')
+      if (patch.disclosure !== undefined && typeof patch.disclosure !== 'boolean') fail('INVALID_INPUT', 'disclosure must be true or false')
+
+      this.#state.assistants ??= {}
+      const current = this.assistantFor(accountId)
+      const next = {
+        name: patch.name ?? current.name,
+        selfIntro: patch.selfIntro ?? current.selfIntro,
+        permissionMode: patch.permissionMode ?? current.permissionMode,
+        ccOwner: patch.ccOwner ?? current.ccOwner,
+        autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
+        disclosure: patch.disclosure ?? current.disclosure,
+        updatedAt: new Date(this.clock()).toISOString(),
+      }
+      this.#state.assistants[accountId] = next
+      this.#audit('assistant_updated', { accountId, permissionMode: next.permissionMode })
+      this.#commit()
+      return { ...next, accountId }
+    })
+  }
+
+  listRules({ accountId } = {}) {
     return Object.values(this.#state.rules ?? {})
+      .filter(r => accountId === undefined || !r.accountId || r.accountId === accountId)
       .sort((a, b) => a.createdAt - b.createdAt)
       .map(r => ({ ...r }))
   }
@@ -1121,6 +1207,8 @@ export class DotmailEngine {
       // `replyBody` is the assistant's standing instruction for this kind of
       // mail, not literal text to send: the model writes each reply itself.
       const replyBody = text(input.instruction ?? input.replyBody, 'instruction', { max: MESSAGE_LIMIT })
+      const accountId = input.accountId === undefined || input.accountId === '' ? null : String(input.accountId)
+      if (accountId !== null && !this.listAccounts().includes(accountId)) fail('ACCOUNT_UNAVAILABLE', `Unknown mailbox: ${accountId}`)
       if (!from && !subjectContains && !bodyContains) fail('INVALID_INPUT', 'A rule needs at least one condition (sender, subject or body keyword)')
       const replySubject = input.replySubject === undefined || input.replySubject === ''
         ? ''
@@ -1129,7 +1217,7 @@ export class DotmailEngine {
       const existing = this.#state.rules?.[input.id]
       const rule = {
         id, enabled: input.enabled === undefined ? true : Boolean(input.enabled),
-        from, subjectContains, bodyContains, replySubject, replyBody,
+        from, subjectContains, bodyContains, replySubject, replyBody, accountId,
         createdAt: existing?.createdAt ?? this.clock(),
         updatedAt: this.clock(),
       }
@@ -1152,11 +1240,11 @@ export class DotmailEngine {
   }
 
   /** Which rule (if any) authorises an automatic reply for this message. */
-  matchRule({ from = '', subject = '', text: body = '' } = {}) {
+  matchRule({ accountId, from = '', subject = '', text: body = '' } = {}) {
     const sender = String(from).toLowerCase()
     const haystackSubject = String(subject).toLowerCase()
     const haystackBody = String(body).toLowerCase()
-    for (const rule of this.listRules()) {
+    for (const rule of this.listRules({ accountId })) {
       if (!rule.enabled) continue
       if (rule.from && rule.from !== sender) continue
       if (rule.subjectContains && !haystackSubject.includes(rule.subjectContains.toLowerCase())) continue
@@ -1221,15 +1309,19 @@ export class DotmailEngine {
       if (!account.password) fail('ACCOUNT_UNAVAILABLE', 'This mailbox has no stored password')
       if (this.#isSuppressed(task.accountId, task.from)) fail('SUPPRESSED', 'This sender opted out of further mail')
       const replyBody = text(body, 'body', { max: MESSAGE_LIMIT })
-      const settings = this.settings
+      const settings = this.assistantFor(task.accountId)
       const replySubject = subject === undefined || subject === ''
         ? (task.subject.toLowerCase().startsWith('re:') ? task.subject : `Re: ${task.subject}`).slice(0, 300)
         : oneLine(subject).slice(0, 300)
       const messageId = `<${newId('msg')}@dsh-dotmail.local>`
+      const parts = []
+      if (settings.selfIntro) parts.push(settings.selfIntro)
+      parts.push(replyBody)
+      if (settings.disclosure) parts.push(DISCLOSURE)
       const message = {
         to: task.from,
         subject: replySubject,
-        body: settings.selfIntro ? `${settings.selfIntro}\n\n${replyBody}` : replyBody,
+        body: parts.join('\n\n'),
         messageId,
         inReplyTo: task.messageId ?? null,
         references: [task.messageId, ...(task.references ?? [])].filter(Boolean),
@@ -1285,9 +1377,9 @@ export class DotmailEngine {
    * sending canned words that were never written for this letter.
    */
   async #autoReplyPlan(task, account) {
-    const settings = this.settings
+    const settings = this.assistantFor(account.id)
     if (settings.permissionMode === 'A') return { auto: false, reason: 'ask_mode' }
-    const rule = this.matchRule({ from: task.from, subject: task.subject, text: task.text })
+    const rule = this.matchRule({ accountId: account.id, from: task.from, subject: task.subject, text: task.text })
     if (!rule && settings.permissionMode === 'B') return { auto: false, reason: 'no_rule' }
     if (!this.composer || (typeof this.composer.available === 'function' && !this.composer.available())) {
       return { auto: false, reason: 'no_model' }
@@ -1306,7 +1398,7 @@ export class DotmailEngine {
 
   /** Send the replies the current permission mode allows, within the daily cap. */
   async #runAutoReplies({ account, tasks, out }) {
-    const settings = this.settings
+    const settings = this.assistantFor(account.id)
     if (tasks.length === 0) return
     const dayKey = `auto:${account.id}:${isoDay(this.clock())}`
     this.#state.counters[dayKey] ??= 0
