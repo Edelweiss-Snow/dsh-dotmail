@@ -295,7 +295,7 @@ test('compose defaults to per-message approval so a new send never starts in bat
     })
   }
   await setValue(document.querySelector('input[placeholder="subjectPh"]'), '周末有空吗')
-  await setValue(document.querySelector('textarea.dm-body'), '你好 {{name}}，周末有空吗？')
+  await setValue(document.querySelector('textarea.dm-editor-body'), '你好 {{name}}，周末有空吗？')
   // Recipients are added as chips, not typed into a blob.
   await setValue(document.querySelector('input.dm-to-input'), 'alice@example.test, Alice')
   await act(async () => {

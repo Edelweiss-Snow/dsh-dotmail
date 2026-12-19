@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.7 — 2026-12-19
+
+- **Compose now uses the same shape as a real mail client,** after rendering it headlessly and comparing with QQ Mail. Sender / recipients / subject are flat text rows separated by hairlines instead of boxed form fields; the body sits in one bordered editor with a small toolbar (insert variables, attach file, preview) instead of loose controls scattered around.
+- Recipients live in a single bordered box: chips inside, a caret for the next address, a small **＋** to open bulk paste, and a 「添加」 button that only appears once something is typed (so it is never a greyed-out mystery button).
+- Bulk paste now reports bad lines inside its own box, not as a page-wide red bar.
+- Preview is toggled from the editor toolbar and opens below it.
+- Verified by rendering the component with the real stylesheet and screenshotting it headlessly (kept as `compose-preview.png`).
+
 ## 0.2.6 — 2026-12-19
 
 - **Recipients are now chips, not a text blob.** Type an address (or `Alice <a@b.com>`, or `a@b.com, Alice`), press Enter or click 添加, and it becomes a removable chip. Backspace on an empty input removes the last one. Pastes containing several lines are split automatically, and duplicates are skipped with a message instead of silently doubling.

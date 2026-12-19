@@ -136,6 +136,7 @@ window.__ModuleLoader__.load({
       customVarPrompt: '变量名（字母或数字，例如 venue）',
       previewTitle: '对方实际会看到',
       previewNote: '按第一位收件人预览',
+      previewToggle: '预览效果',
       previewTo: '主题',
       missingVars: '这些变量有人没填：',
       recipientsShort: '位收件人缺',
@@ -232,6 +233,7 @@ window.__ModuleLoader__.load({
       customVarPrompt: 'Variable name (letters/digits, e.g. venue)',
       previewTitle: 'What they will actually receive',
       previewNote: 'previewed with the first recipient',
+      previewToggle: 'Preview',
       previewTo: 'Subject',
       missingVars: 'Missing values for:',
       recipientsShort: 'recipients lack it',
@@ -831,19 +833,24 @@ window.__ModuleLoader__.load({
         followUpHours: '', followUpSubject: '', followUpBody: '', approvalMode: 'per_message',
         attachments: [],
       })
-      // Recipients are a list of chips, not free text: you add one, it stays.
       const [recipients, setRecipients] = useState([])
       const [draft, setDraft] = useState('')
       const [bulkOpen, setBulkOpen] = useState(false)
       const [bulkText, setBulkText] = useState('')
-      const [recipientError, setRecipientError] = useState('')
+      const [bulkError, setBulkError] = useState('')
+      const [previewOpen, setPreviewOpen] = useState(false)
       const [busy, setBusy] = useState('')
       const [error, setError] = useState('')
       const bodyRef = useRef(null)
       const set = patch => setForm(prev => ({ ...prev, ...patch }))
       if (!accounts.length) return h('div', { className: 'dm-empty' }, t('noAccounts'))
 
-      const addRecipientsFrom = (text) => {
+      /**
+       * Add recipients from free text. Returns the number actually added; bad
+       * lines are reported to the caller instead of being swallowed, so the
+       * bulk box and the single input can each show their own message.
+       */
+      const addRecipientsFrom = (text, report) => {
         const parsed = parseRecipients(text)
         const known = new Set(recipients.map(r => r.email))
         const fresh = parsed.recipients.filter(r => !known.has(r.email))
@@ -852,13 +859,16 @@ window.__ModuleLoader__.load({
         const notes = []
         if (parsed.errors.length) notes.push(parsed.errors.join('；'))
         if (dupes > 0) notes.push(`${dupes} ${t('duplicateSkipped')}`)
-        setRecipientError(notes.join('；'))
+        report(notes.join('；'))
         return fresh.length
       }
       const addFromInput = () => {
         const value = draft.trim()
         if (!value) return
-        if (addRecipientsFrom(value) > 0) { setDraft(''); setRecipientError('') }
+        if (addRecipientsFrom(value, setError) > 0) setDraft('')
+      }
+      const addFromBulk = () => {
+        if (addRecipientsFrom(bulkText, setBulkError) > 0) { setBulkText(''); setBulkOpen(false); setBulkError('') }
       }
       const removeRecipient = (email) => setRecipients(prev => prev.filter(r => r.email !== email))
 
@@ -885,8 +895,6 @@ window.__ModuleLoader__.load({
         return [...bad.entries()]
       }, [recipients, usedVariables])
 
-      // Insert where the caret is, not at the end: clicking twice must not pile
-      // tokens up at the bottom of the body.
       const insertToken = (token) => {
         const el = bodyRef.current
         const start = el && typeof el.selectionStart === 'number' ? el.selectionStart : form.body.length
@@ -950,16 +958,9 @@ window.__ModuleLoader__.load({
         } catch (e) { setError(e.message) } finally { setBusy('') }
       }
 
-      const variableHints = h('span', { className: 'dm-vars' },
-        h('span', { className: 'dm-muted' }, `${t('insertVar')} `),
-        h('button', { type: 'button', className: 'dm-varlink', onClick: () => insertToken('{{name}}') }, t('varName')),
-        h('span', { className: 'dm-vars-sep' }, '·'),
-        h('button', { type: 'button', className: 'dm-varlink', onClick: () => insertToken('{{email}}') }, t('varEmail')),
-        h('span', { className: 'dm-vars-sep' }, '·'),
-        h('button', { type: 'button', className: 'dm-varlink', onClick: insertCustom }, t('varCustom')))
-
       return h('div', { className: 'dm-mail' },
         h(ErrorNote, { error }),
+
         h('div', { className: 'dm-env' },
           h('label', { className: 'dm-env-row' },
             h('span', { className: 'dm-env-label' }, t('fromLabel')),
@@ -967,70 +968,79 @@ window.__ModuleLoader__.load({
               accounts.map(a => h('option', { key: a.id, value: a.id }, a.email)))),
           h('div', { className: 'dm-env-row dm-env-top' },
             h('span', { className: 'dm-env-label' }, t('toLabel')),
-            h('div', { className: 'dm-to-box' },
-              recipients.map(r => h('span', { className: 'dm-to-chip', key: r.email },
-                r.name ? `${r.name} <${r.email}>` : r.email,
-                h('button', { type: 'button', className: 'dm-chip-x', title: t('removeRecipient'), onClick: () => removeRecipient(r.email) }, '×'))),
-              h('input', {
-                className: 'dm-to-input', value: draft, placeholder: recipients.length ? '' : t('toPlaceholder'),
-                onChange: e => setDraft(e.target.value),
-                onKeyDown: e => {
-                  if (e.key === 'Enter') { e.preventDefault(); addFromInput() }
-                  if (e.key === 'Backspace' && !draft && recipients.length) removeRecipient(recipients[recipients.length - 1].email)
-                },
-                onBlur: () => { if (draft.trim()) addFromInput() },
-              }),
-              h('button', { type: 'button', className: 'dm-to-add', onClick: addFromInput, disabled: !draft.trim() }, t('addRecipient')))),
+            h('div', { className: 'dm-to-wrap' },
+              h('div', { className: 'dm-to-box' },
+                recipients.map(r => h('span', { className: 'dm-to-chip', key: r.email },
+                  r.name ? `${r.name} <${r.email}>` : r.email,
+                  h('button', { type: 'button', className: 'dm-chip-x', title: t('removeRecipient'), onClick: () => removeRecipient(r.email) }, '×'))),
+                h('input', {
+                  className: 'dm-to-input', value: draft, placeholder: recipients.length ? '' : t('toPlaceholder'),
+                  onChange: e => setDraft(e.target.value),
+                  onKeyDown: e => {
+                    if (e.key === 'Enter') { e.preventDefault(); addFromInput() }
+                    if (e.key === 'Backspace' && !draft && recipients.length) removeRecipient(recipients[recipients.length - 1].email)
+                  },
+                  onBlur: () => { if (draft.trim()) addFromInput() },
+                }),
+                draft.trim()
+                  ? h('button', { type: 'button', className: 'dm-to-add', onClick: addFromInput }, t('addRecipient'))
+                  : null,
+                h('button', {
+                  type: 'button', className: 'dm-to-plus',
+                  title: bulkOpen ? t('bulkClose') : t('bulkPaste'),
+                  onClick: () => { setBulkOpen(v => !v); setBulkError('') },
+                }, '＋')))),
           h('label', { className: 'dm-env-row' },
             h('span', { className: 'dm-env-label' }, t('subject')),
             h('input', { className: 'dm-env-input', value: form.subject, placeholder: t('subjectPh'), onChange: e => set({ subject: e.target.value }) }))),
 
-        h('div', { className: 'dm-to-tools' },
-          h('button', { type: 'button', className: 'dm-varlink', onClick: () => setBulkOpen(v => !v) },
-            bulkOpen ? t('bulkClose') : t('bulkPaste')),
-          h('span', { className: 'dm-muted' }, `${recipients.length} ${t('recipientCount')}`)),
         bulkOpen
           ? h('div', { className: 'dm-bulk' },
             h('textarea', {
               className: 'dm-bulk-text', rows: 4, value: bulkText,
               placeholder: t('bulkPlaceholder'), onChange: e => setBulkText(e.target.value),
             }),
+            bulkError ? h('div', { className: 'dm-note dm-note-bad' }, bulkError) : null,
             h('div', { className: 'dm-row' },
-              h(Button, { kind: 'primary', disabled: !bulkText.trim(), onClick: () => { if (addRecipientsFrom(bulkText) > 0) { setBulkText(''); setBulkOpen(false) } } }, t('addToList')),
-              h(Button, { kind: 'ghost', onClick: () => setBulkOpen(false) }, t('cancel'))))
+              h(Button, { kind: 'primary', onClick: addFromBulk }, t('addToList')),
+              h(Button, { kind: 'ghost', onClick: () => { setBulkOpen(false); setBulkError('') } }, t('cancel'))))
           : null,
-        recipientError ? h('div', { className: 'dm-note dm-note-bad' }, recipientError) : null,
+
         gaps.length
           ? h('div', { className: 'dm-note dm-note-bad' },
             `${t('missingVars')} ${gaps.map(([key, who]) => `${key}（${who.length} ${t('recipientsShort')}）`).join('、')}`)
           : null,
 
-        h('textarea', {
-          ref: bodyRef, className: 'dm-body', rows: 12, value: form.body,
-          placeholder: t('bodyPlaceholder'), onChange: e => set({ body: e.target.value }),
-        }),
-        h('div', { className: 'dm-body-foot' }, variableHints),
+        h('div', { className: 'dm-editor' },
+          h('div', { className: 'dm-editor-bar' },
+            h('span', { className: 'dm-muted' }, t('insertVar')),
+            h('button', { type: 'button', className: 'dm-tool', onClick: () => insertToken('{{name}}') }, t('varName')),
+            h('button', { type: 'button', className: 'dm-tool', onClick: () => insertToken('{{email}}') }, t('varEmail')),
+            h('button', { type: 'button', className: 'dm-tool', onClick: insertCustom }, t('varCustom')),
+            h('span', { className: 'dm-bar-spacer' }),
+            h('label', { className: 'dm-tool dm-tool-file' },
+              busy === 'upload' ? t('uploading') : t('addFile'),
+              h('input', { type: 'file', multiple: true, style: { display: 'none' }, onChange: onFiles })),
+            h('button', { type: 'button', className: 'dm-tool', disabled: !preview, onClick: () => setPreviewOpen(v => !v) }, t('previewToggle'))),
+          h('textarea', {
+            ref: bodyRef, className: 'dm-editor-body', value: form.body,
+            placeholder: t('bodyPlaceholder'), onChange: e => set({ body: e.target.value }),
+          })),
+        form.attachments.length
+          ? h('div', { className: 'dm-chips dm-chips-attach' }, form.attachments.map(a =>
+            h('span', { className: 'dm-chip dm-chip-file', key: a.id },
+              `${a.filename} · ${fmtSize(a.size)}`,
+              h('button', { type: 'button', className: 'dm-chip-x', onClick: () => removeAttachment(a), title: t('removeFile') }, '×'))))
+          : null,
 
-        h('div', { className: 'dm-attach-row' },
-          h('label', { className: 'dm-attach-add' },
-            busy === 'upload' ? t('uploading') : t('addFile'),
-            h('input', { type: 'file', multiple: true, style: { display: 'none' }, onChange: onFiles })),
-          form.attachments.length
-            ? h('div', { className: 'dm-chips' }, form.attachments.map(a =>
-              h('span', { className: 'dm-chip dm-chip-file', key: a.id },
-                `${a.filename} · ${fmtSize(a.size)}`,
-                h('button', { type: 'button', className: 'dm-chip-x', onClick: () => removeAttachment(a), title: t('removeFile') }, '×'))))
-            : null),
-
-        preview
-          ? h('details', { className: 'dm-preview-wrap' },
-            h('summary', null, `${t('previewTitle')} · ${t('previewNote')}`),
-            h('div', { className: 'dm-preview' },
-              h('div', { className: 'dm-preview-row' }, h('span', { className: 'dm-muted' }, t('previewTo')), h('strong', null, preview.subject || '—')),
-              h('pre', { className: 'dm-preview-body' }, preview.body || '—'),
-              preview.missing.length
-                ? h('div', { className: 'dm-note dm-note-bad' }, `${t('missingVars')} ${preview.missing.join('、')}`)
-                : null))
+        previewOpen && preview
+          ? h('div', { className: 'dm-preview' },
+            h('div', { className: 'dm-preview-head' }, t('previewTitle'), h('span', { className: 'dm-muted' }, ` · ${t('previewNote')}`)),
+            h('div', { className: 'dm-preview-row' }, h('span', { className: 'dm-muted' }, t('previewTo')), h('strong', null, preview.subject || '—')),
+            h('pre', { className: 'dm-preview-body' }, preview.body || '—'),
+            preview.missing.length
+              ? h('div', { className: 'dm-note dm-note-bad' }, `${t('missingVars')} ${preview.missing.join('、')}`)
+              : null)
           : null,
 
         h('div', { className: 'dm-compose-foot' },
@@ -1342,7 +1352,7 @@ window.__ModuleLoader__.load({
 .dm-page .dm-preview-wrap>summary::before{content:'▸ '}
 .dm-page .dm-preview-wrap[open]>summary::before{content:'▾ '}
 .dm-page .dm-preview-wrap .dm-preview{margin-top:10px}
-.dm-page .dm-compose-foot{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--dsw-alias-border-l1);margin-top:6px;padding-top:14px}
+.dm-page .dm-compose-foot{display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--dsw-alias-border-l1);margin-top:18px;padding-top:16px}
 .dm-page .dm-row-end{justify-content:flex-end}
 .dm-page .dm-to-box{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:2px 0}
 .dm-page .dm-to-chip{display:inline-flex;align-items:center;gap:5px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;padding:3px 6px 3px 10px;font-size:12.5px;color:var(--dsw-alias-label-primary);max-width:100%}
@@ -1359,6 +1369,28 @@ window.__ModuleLoader__.load({
 .dm-page .dm-varlink{font:inherit;font-size:12px;background:none;border:none;padding:0;cursor:pointer;color:var(--dsw-alias-label-secondary);text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px}
 .dm-page .dm-varlink:hover{color:var(--dsw-alias-label-primary)}
 .dm-page .dm-vars-sep{color:var(--dsw-alias-label-caption)}
+.dm-page .dm-to-wrap{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.dm-page .dm-to-box{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;padding:5px 8px;background:var(--dsw-alias-bg-base);min-height:38px;transition:border-color .15s}
+.dm-page .dm-to-box:focus-within{border-color:var(--dsw-alias-label-caption)}
+.dm-page .dm-to-add{border:none;background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font:inherit;font-size:12px;border-radius:6px;padding:4px 10px;cursor:pointer}
+.dm-page .dm-to-meta{display:flex;gap:10px;align-items:center;font-size:12px;padding:0 2px}
+.dm-page .dm-env input.dm-env-input,.dm-page .dm-env select.dm-env-input{background:transparent;border:none;box-shadow:none;border-radius:0;padding:2px 0;font-size:13.5px}
+.dm-page .dm-env input.dm-env-input:focus-visible,.dm-page .dm-env select.dm-env-input:focus-visible{outline:none;box-shadow:none}
+.dm-page .dm-to-box input.dm-to-input{background:transparent;border:none;box-shadow:none;border-radius:0;padding:2px 0;font-size:13.5px;min-width:160px;flex:1}
+.dm-page .dm-to-box input.dm-to-input:focus-visible{outline:none;box-shadow:none}
+.dm-page .dm-to-plus{border:none;background:transparent;color:var(--dsw-alias-label-secondary);font-size:15px;line-height:1;cursor:pointer;padding:2px 4px;border-radius:6px}
+.dm-page .dm-to-plus:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2)}
+.dm-page .dm-editor{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;margin-top:12px;background:var(--dsw-alias-bg-base);overflow:hidden}
+.dm-page .dm-editor-bar{display:flex;align-items:center;gap:2px;padding:5px 6px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);flex-wrap:wrap}
+.dm-page .dm-editor-bar .dm-muted{font-size:12px;margin-right:4px}
+.dm-page .dm-tool{font:inherit;font-size:12px;border:none;background:transparent;color:var(--dsw-alias-label-secondary);padding:4px 8px;border-radius:6px;cursor:pointer;white-space:nowrap}
+.dm-page .dm-tool:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2)}
+.dm-page .dm-tool:disabled{opacity:.4;cursor:default}
+.dm-page .dm-tool-file{cursor:pointer}
+.dm-page .dm-bar-spacer{flex:1;min-width:8px}
+.dm-page .dm-editor .dm-editor-body{border:none;background:transparent;box-shadow:none;border-radius:0;min-height:280px;padding:14px 16px;font-size:14px;line-height:1.8;resize:vertical;outline:none;width:100%}
+.dm-page .dm-editor .dm-editor-body:focus-visible{outline:none}
+.dm-page .dm-chips-attach{margin-top:10px}
 .dm-var-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:-4px 0 12px}
 .dm-var-label{font-size:12px;color:var(--dsw-alias-label-caption);margin-right:2px}
 .dm-var{font:inherit;font-size:12px;padding:3px 10px;border-radius:999px;cursor:pointer;border:1px dashed var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary)}
