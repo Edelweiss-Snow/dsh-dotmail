@@ -38,7 +38,7 @@ export function buildSystemPrompt({ settings, account }) {
   ].filter(Boolean).join('\n\n')
 }
 
-export function buildUserPrompt({ task, rule }) {
+export function buildUserPrompt({ task, rule, audience }) {
   const sender = task.fromName ? `${task.fromName} <${task.from}>` : task.from
   const files = Array.isArray(task.attachments) && task.attachments.length
     ? `附件：${task.attachments.map(a => `${a.filename}（${a.size} 字节）`).join('、')}。你只能看到附件名字，看不到内容。`
@@ -46,6 +46,13 @@ export function buildUserPrompt({ task, rule }) {
   const instruction = rule?.replyBody
     ? `主人的长期指示（必须遵守）：${oneLine(rule.replyBody)}`
     : '主人授权你直接回应这封来信：按助理身份简要答复，能办的说会转告主人，办不了的说明会先确认。'
+  // Who will read the answer changes what the assistant should say, so it is
+  // stated plainly instead of left to the model to infer from headers.
+  const audienceLine = audience === 'owner_and_thread'
+    ? '注意：这封信是主人抄送你的，回信会同时发给主人和原邮件里的其他人，措辞要让第三方也能看懂。'
+    : audience === 'sender_only'
+      ? '注意：这封信来自主人以外的人，回信只会发给发件人本人，不要向外扩散。'
+      : '注意：回信只会发给主人。'
   return [
     '来信信息：',
     `发件人：${sender}`,
@@ -55,6 +62,7 @@ export function buildUserPrompt({ task, rule }) {
     files,
     '',
     instruction,
+    audienceLine,
   ].filter(Boolean).join('\n')
 }
 
@@ -91,7 +99,7 @@ export function createComposer({ llm, selection, logger } = {}) {
         : { ready: false, provider: null, model: null }
     },
 
-    async compose({ task, settings, rule, account }) {
+    async compose({ task, settings, rule, account, audience }) {
       const choice = currentSelection()
       if (!choice) throw new DotmailError('NO_MODEL', 'No default model is selected, so the assistant cannot write a reply')
       const controller = new AbortController()
@@ -106,7 +114,7 @@ export function createComposer({ llm, selection, logger } = {}) {
           // rejected inside the adapter ("message.content.some is not a function").
           messages: [{
             role: 'user',
-            content: [{ type: 'text', text: buildUserPrompt({ task, rule }) }],
+            content: [{ type: 'text', text: buildUserPrompt({ task, rule, audience }) }],
           }],
           maxTokens: 1200,
           signal: controller.signal,

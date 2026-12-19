@@ -209,6 +209,17 @@ window.__ModuleLoader__.load({
       noTasks: '还没有收到邮件。点上方「收取新回复」检查邮箱。',
       pickTask: '从左边选一封邮件',
       noSubject: '(无主题)',
+      pause: '暂停邮箱',
+      resume: '恢复邮箱',
+      pausedBadge: '已暂停',
+      pauseHelp: '暂停后不收信也不发信，地址和历史记录都保留，可随时恢复。',
+      handoffCc: '抄送交办',
+      handoffMaterial: '他人来信',
+      handoffDirect: '直接交办',
+      handoffCcWhy: '这封是抄送给助手的：回信会发给你，也会发给原邮件的其他收件人。',
+      handoffDirectWhy: '这封是直接发给助手的：回信只发给你。',
+      handoffMaterialWhy: '这封来自其他人：回信只发回给发件人本人，不会扩散。',
+      replyGoesTo: '回信会发给',
       replyPlaceholder: '在这里写回信…',
       sendReply: '发送回信',
       ignoreTask: '忽略这封',
@@ -389,6 +400,17 @@ window.__ModuleLoader__.load({
       noTasks: 'No mail yet. Use Fetch new replies above.',
       pickTask: 'Pick a message on the left',
       noSubject: '(no subject)',
+      pause: 'Pause mailbox',
+      resume: 'Resume mailbox',
+      pausedBadge: 'Paused',
+      pauseHelp: 'While paused the mailbox neither receives nor sends; the address and history stay, and you can resume anytime.',
+      handoffCc: 'Cc hand-off',
+      handoffMaterial: 'From someone else',
+      handoffDirect: 'Direct hand-off',
+      handoffCcWhy: 'The assistant was copied: the answer goes to you and to everyone else on the original mail.',
+      handoffDirectWhy: 'This was sent to the assistant directly: the answer goes to you only.',
+      handoffMaterialWhy: 'This came from someone else: the answer goes back to the sender alone.',
+      replyGoesTo: 'The answer goes to',
       replyPlaceholder: 'Write your reply…',
       sendReply: 'Send reply',
       ignoreTask: 'Ignore',
@@ -473,6 +495,7 @@ window.__ModuleLoader__.load({
         taskStatus: body => request('tasks/status', body),
         saveSettings: body => request('settings/save', body),
         setAccountRole: body => request('accounts/role', body),
+        setAccountPaused: body => request('accounts/pause', body),
         deleteMessage: body => request('messages/delete', body),
         setTaskDraftOnly: body => request('tasks/draft', body),
         blockSender: body => request('blocked/add', body),
@@ -865,8 +888,19 @@ window.__ModuleLoader__.load({
                 account.role === 'personal' ? t('rolePersonal') : t('roleAssistant')),
               h(Badge, { tone: account.ready ? 'good' : 'warn' }, account.ready ? t('ready') : t('missingPassword')),
               h(Badge, { tone: account.imap ? 'info' : 'muted' }, account.imap ? t('imapOn') : t('imapOff')),
+              account.paused ? h(Badge, { tone: 'warn' }, t('pausedBadge')) : null,
               account.source === 'panel' ? h(Badge, { tone: 'muted' }, '面板') : null)),
           h('div', { className: 'dm-row' },
+            h(Button, {
+              kind: 'ghost',
+              title: t('pauseHelp'),
+              onClick: async () => {
+                try {
+                  await api.setAccountPaused({ accountId: account.id, paused: !account.paused })
+                  refresh()
+                } catch (e) { setError(e.message) }
+              },
+            }, account.paused ? t('resume') : t('pause')),
             h(Button, {
               kind: 'ghost',
               onClick: async () => {
@@ -1397,6 +1431,10 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'dm-muted' }, fmtTime(task.receivedAt))),
               h('div', { className: 'dm-inbox-subject dm-ellipsis' }, task.subject),
               h('div', { className: 'dm-inbox-preview dm-ellipsis' }, task.preview),
+              task.handoff && task.handoff !== 'direct'
+                ? h('span', { className: `dm-chip dm-handoff is-${task.handoff}` },
+                  task.handoff === 'cc' ? t('handoffCc') : t('handoffMaterial'))
+                : null,
               task.status !== 'new'
                 ? h('span', { className: `dm-inbox-status is-${task.status}` }, taskStatusText(t, task.status))
                 : null))),
@@ -1406,8 +1444,18 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'dm-inbox-doc' },
               h('div', { className: 'dm-inbox-doc-head' },
                 h('h3', null, detail.subject || t('noSubject')),
-                h('div', { className: 'dm-muted' },
+              h('div', { className: 'dm-muted' },
                   `${detail.fromName ? detail.fromName + ' · ' : ''}${detail.from} · ${fmtTime(detail.receivedAt)}`)),
+              h('div', { className: 'dm-handoff-note' },
+                h('strong', null, t(
+                  detail.handoff === 'cc' ? 'handoffCc'
+                    : detail.handoff === 'material' ? 'handoffMaterial' : 'handoffDirect')),
+                h('span', null, t(
+                  detail.handoff === 'cc' ? 'handoffCcWhy'
+                    : detail.handoff === 'material' ? 'handoffMaterialWhy' : 'handoffDirectWhy')),
+                (detail.replyTo ?? []).length
+                  ? h('span', { className: 'dm-muted' }, `${t('replyGoesTo')}：${(detail.replyTo ?? []).join('、')}`)
+                  : null),
               detail.attachments.length
                 ? h('div', { className: 'dm-chips' }, detail.attachments.map(a =>
                   h('span', { className: 'dm-chip', key: a.filename }, `${a.filename} · ${fmtSize(a.size)}`)))
@@ -1793,6 +1841,11 @@ window.__ModuleLoader__.load({
 .dm-account-main{display:flex;flex-direction:column;gap:3px;min-width:0}
 .dm-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .dm-chip{background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;padding:3px 10px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dm-handoff{align-self:flex-start;margin:2px 0 4px;font-weight:600}
+.dm-handoff.is-cc{background:rgba(64,128,255,.12);border-color:rgba(64,128,255,.35);color:var(--dsw-alias-label-primary)}
+.dm-handoff.is-material{background:rgba(240,160,40,.14);border-color:rgba(240,160,40,.38);color:var(--dsw-alias-label-primary)}
+.dm-handoff-note{display:flex;flex-direction:column;gap:4px;margin:10px 0 12px;padding:10px 12px;border-radius:10px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);font-size:13px;line-height:1.5}
+.dm-handoff-note strong{font-size:13px}
 .dm-presets{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:4px 0 2px}
 .dm-presets-label{font-size:12.5px;color:var(--dsw-alias-label-secondary);margin-right:2px}
 .dm-preset{font:inherit;font-size:13px;padding:6px 14px;border-radius:999px;cursor:pointer;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}

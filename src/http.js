@@ -180,6 +180,12 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (body.role !== 'assistant' && body.role !== 'personal') fail('INVALID_INPUT', 'role must be assistant or personal')
         return sendOk(res, await engine.setAccountRole(body.accountId, body.role))
       }
+      if (route === 'accounts/pause') {
+        if (typeof engine.setAccountPaused !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Mailbox pause is not available')
+        if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId is required')
+        if (typeof body.paused !== 'boolean') fail('INVALID_INPUT', 'paused must be true or false')
+        return sendOk(res, await engine.setAccountPaused({ accountId: body.accountId, paused: body.paused }))
+      }
       if (route === 'settings/save') {
         if (typeof engine.updateSettings !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Settings are not available')
         if (body.accountId !== undefined && typeof engine.updateAssistantSettings === 'function') {

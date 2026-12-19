@@ -52,7 +52,7 @@ test('when the assistant answers by itself, an instruction shapes a reply only t
 
   assert.equal(out.autoReplied.length, 1, JSON.stringify(out))
   const sent = m.smtp.sent[0]
-  assert.equal(sent.to, 'alice@example.test')
+  assert.deepEqual(sent.to, ['alice@example.test'], 'a task answer is addressed as a list')
   assert.deepEqual(sent.cc, ['owner@example.test'], 'the owner stays in cc by default')
   assert.match(sent.body, /^我是 Dot 助手。/)
   assert.match(sent.body, /周五两位我记下了/, 'the model text is sent verbatim')
@@ -84,7 +84,7 @@ test('mode C answers everything, with a reply the model writes for that letter',
   const out = await withInbound(m, incoming({ uid: 15, from: [{ address: 'anyone@example.test', name: '' }], text: '你好' }))
 
   assert.equal(out.autoReplied.length, 1, JSON.stringify(out))
-  assert.equal(m.smtp.sent[0].to, 'anyone@example.test')
+  assert.deepEqual(m.smtp.sent[0].to, ['anyone@example.test'])
   assert.match(m.smtp.sent[0].body, /收到你的来信/)
   assert.equal(composer.calls[0].rule, null, 'no instruction matched, and that is allowed in mode C')
   assert.equal(composer.calls[0].task.text, '你好')
@@ -157,7 +157,7 @@ test('a human can still answer a task directly, and it is threaded and cc-ed', a
   const task = m.engine.listTasks({})[0]
   const sent = await m.engine.replyToTask({ taskId: task.id, body: '可以，下午两点。' })
 
-  assert.equal(sent.to, 'alice@example.test')
+  assert.deepEqual(sent.to, ['alice@example.test'], 'a task answer is addressed as a list')
   const wire = m.smtp.sent[0]
   assert.match(wire.subject, /^Re: 借用会议室/)
   assert.equal(wire.inReplyTo, '<reply-18@example.test>')
@@ -299,5 +299,5 @@ test('a trusted sender replying into a thread is an instruction, not an outreach
   assert.equal(jobs.length, 0, 'not filed as an outreach reply')
   assert.equal(out.tasks.length, 1, 'filed as a task')
   assert.equal(out.autoReplied.length, 1, 'the assistant answered it per its own mode')
-  assert.equal(m.smtp.sent[1].to, 'alice@example.test')
+  assert.deepEqual(m.smtp.sent[1].to, ['alice@example.test'])
 })

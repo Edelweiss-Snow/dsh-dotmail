@@ -25,7 +25,12 @@ export function fakeSmtp({ fail } = {}) {
     async send({ account: acct, message }) {
       if (fail) return fail(message, sent)
       sent.push({ from: acct.email, ...message })
-      return { accepted: [message.to], rejected: [], response: '250 2.0.0 queued (fake)', messageId: message.messageId }
+      // A real server accepts every envelope recipient: To first, then Cc.
+      const list = value => (Array.isArray(value) ? value : value === undefined ? [] : [value])
+      return {
+        accepted: [...list(message.to), ...list(message.cc)],
+        rejected: [], response: '250 2.0.0 queued (fake)', messageId: message.messageId,
+      }
     },
   }
 }

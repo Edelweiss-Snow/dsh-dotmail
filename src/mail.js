@@ -239,6 +239,9 @@ export class ImapInbox {
               ? parsed.attachments.slice(0, 10).map(a => ({ filename: a.filename ?? '', size: a.size ?? 0, contentType: a.contentType ?? '' }))
               : [],
             to: parsed.to?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
+            // Cc decides whether this was handed over as a copy ("reply to
+            // everyone on the thread") or straight to the assistant.
+            cc: parsed.cc?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
             text,
             date: parsed.date?.toISOString?.() ?? null,
             autoSubmitted: oneLine(parsed.headers?.get('auto-submitted') ?? ''),

@@ -11,6 +11,9 @@ const MAX_RETRIES = 3
 // Dotmail stamps every outgoing message with a disclosure the model cannot
 // edit. Ours is equally fixed; only whether it appears is configurable.
 const DISCLOSURE = '本邮件由 AI 助手自动处理并发送。'
+// A cc hand-off answers the whole thread. Beyond this many people one answer
+// has become a broadcast, so it falls back to the owner alone.
+const HANDOFF_MAX_RECIPIENTS = 8
 const TRANSIENT = new Set(['ETIMEDOUT', 'ECONNECTION', 'ECONNRESET', 'ECONNREFUSED', 'ESOCKET', 'EAI_AGAIN', 'ENOTFOUND'])
 const PENDING = new Set(['draft', 'approved', 'retryable', 'sending'])
 
@@ -186,6 +189,27 @@ export class DotmailEngine {
     return this.#state.accountRoles?.[accountId] === 'personal' ? 'personal' : 'assistant'
   }
 
+  /**
+   * Pausing keeps the address and its history: nothing is polled and nothing
+   * is sent, but resuming continues exactly where it stopped.
+   */
+  isAccountPaused(accountId) {
+    return Boolean(this.#state.accountPaused?.[accountId])
+  }
+
+  async setAccountPaused({ accountId, paused } = {}) {
+    return this.#serial(async () => {
+      if (!this.listAccounts().includes(accountId)) fail('ACCOUNT_UNAVAILABLE', `Unknown mailbox: ${accountId}`)
+      if (typeof paused !== 'boolean') fail('INVALID_INPUT', 'paused must be true or false')
+      this.#state.accountPaused ??= {}
+      if (paused) this.#state.accountPaused[accountId] = { at: new Date(this.clock()).toISOString() }
+      else delete this.#state.accountPaused[accountId]
+      this.#audit(paused ? 'account_paused' : 'account_resumed', { accountId })
+      this.#commit()
+      return { accountId, paused }
+    })
+  }
+
   async setAccountRole(accountId, role) {
     return this.#serial(async () => {
       if (!this.listAccounts().includes(accountId)) fail('ACCOUNT_UNAVAILABLE', `Unknown mailbox: ${accountId}`)
@@ -227,6 +251,62 @@ export class DotmailEngine {
       || list.some(value => String(value).toLowerCase() === sender)
   }
 
+  /**
+   * Dotmail hands work to an assistant in three shapes, and the shape decides
+   * who receives the answer:
+   *
+   *   direct   the owner writes to the assistant itself  -> answer the owner
+   *   forward  the owner forwards a thread to it         -> answer the owner,
+   *            and nobody quoted inside the body is added
+   *   cc       the owner ccs it on a thread with others  -> answer the owner
+   *            plus everyone on the original To/Cc
+   *
+   * Only the owner's own mail can fan out. A stranger can never make the
+   * assistant write to their colleagues, whatever their headers say.
+   */
+  #handoff(task, account) {
+    const self = normalizeAccountEmail(account.email).toLowerCase()
+    const from = normalizeAccountEmail(task.from).toLowerCase()
+    const clean = list => {
+      const seen = new Set()
+      const out = []
+      for (const entry of Array.isArray(list) ? list : []) {
+        const address = normalizeMaybe(typeof entry === 'string' ? entry : entry?.address)
+        if (!address) continue
+        const key = address.toLowerCase()
+        if (key === self || seen.has(key)) continue
+        seen.add(key)
+        out.push(address)
+      }
+      return out
+    }
+    if (!this.#isOwner(account, task.from)) return { kind: 'material', to: [normalizeAccountEmail(task.from)], cc: [] }
+    const to = clean(task.to).filter(x => x.toLowerCase() !== from)
+    const cc = clean(task.cc).filter(x => x.toLowerCase() !== from && !to.some(y => y.toLowerCase() === x.toLowerCase()))
+    const everyone = new Set([from, ...to.map(x => x.toLowerCase()), ...cc.map(x => x.toLowerCase())])
+    if (everyone.size === 1) return { kind: 'direct', to: [normalizeAccountEmail(task.from)], cc: [] }
+    // A huge thread would turn one answer into a broadcast; keep it with the
+    // owner and say so instead of quietly mailing a room.
+    if (everyone.size > HANDOFF_MAX_RECIPIENTS) {
+      return { kind: 'direct', to: [normalizeAccountEmail(task.from)], cc: [], truncated: true, dropped: everyone.size - 1 }
+    }
+    const allowed = address => !this.#isSuppressed(task.accountId, address)
+    const keepTo = to.filter(allowed)
+    const keepCc = cc.filter(address => allowed(address))
+    return { kind: 'cc', to: [normalizeAccountEmail(task.from), ...keepTo], cc: keepCc }
+  }
+
+  /** Where this answer goes, including the optional copy to the owner. */
+  #replyRecipients(task, account, settings) {
+    const owner = normalizeAccountEmail(account.email)
+    const handoff = this.#handoff(task, account)
+    if (handoff.kind === 'cc') return handoff
+    // Direct hand-off and stranger mail both answer one address; "cc me" adds
+    // the assistant mailbox as a record, never to itself.
+    const selfCopy = settings.ccOwner && !handoff.to.some(x => x.toLowerCase() === owner.toLowerCase())
+    return { ...handoff, cc: selfCopy ? [owner] : [] }
+  }
+
   #status(campaign) {
     if (campaign.cancelled) return 'cancelled'
     if (campaign.messages.some(m => m.status === 'draft')) return 'needs_approval'
@@ -260,6 +340,7 @@ export class DotmailEngine {
       try {
         const a = await this.#account(id)
         out.push({ id, email: a.email, name: a.name ?? '', smtp: Boolean(a.smtp?.host), imap: Boolean(a.imap?.host), ready: Boolean(a.password),
+          paused: this.isAccountPaused(id), role: this.accountRole(id),
           limits: { dailyLimit: a.limits?.dailyLimit ?? 20, minSpacingMs: a.limits?.minSpacingMs ?? 30000 } })
       } catch {
         out.push({ id, ready: false })
@@ -737,6 +818,10 @@ export class DotmailEngine {
           }
           continue
         }
+        if (this.isAccountPaused(campaign.accountId)) {
+          outcomes.push({ campaignId: campaign.id, sent: [], failed: [], retryScheduled: [], cancelled: [], deferred: 0, stoppedReason: 'account_paused', nextAllowedAt: null })
+          continue
+        }
         outcomes.push(await this.#runCampaign(campaign))
       }
       this.#commit()
@@ -981,6 +1066,7 @@ export class DotmailEngine {
       for (const id of ids) {
         const account = await this.#account(id)
         if (this.accountRole(id) !== 'assistant') { results.push({ accountId: id, skipped: 'personal' }); continue }
+        if (this.isAccountPaused(id)) { results.push({ accountId: id, skipped: 'paused' }); continue }
         if (!account.imap?.host) { results.push({ accountId: id, skipped: 'no_imap' }); continue }
         const before = this.#state.cursors[id] ?? null
         let res
@@ -1357,6 +1443,8 @@ export class DotmailEngine {
         id: t.id, accountId: t.accountId, from: t.from, fromName: t.fromName ?? '',
         subject: t.subject, preview: truncate(t.text, 240).text, receivedAt: t.receivedAtIso,
         status: t.status, ruleId: t.ruleId ?? null, attachments: t.attachments ?? [],
+        handoff: t.handoff ?? 'direct',
+        replyTo: t.replyTo ?? [t.from],
         untrustedContent: true,
       }))
   }
@@ -1369,6 +1457,8 @@ export class DotmailEngine {
       id: task.id, accountId: task.accountId, from: task.from, fromName: task.fromName ?? '',
       subject: task.subject, receivedAt: task.receivedAtIso, status: task.status,
       ruleId: task.ruleId ?? null, attachments: task.attachments ?? [],
+      handoff: task.handoff ?? 'direct',
+      to: task.to ?? [], cc: task.cc ?? [],
       draftOnly: Boolean(task.draftOnly), draft: task.draft ?? null,
       ...truncate(task.text, max), untrustedContent: true,
     }
@@ -1400,6 +1490,7 @@ export class DotmailEngine {
       if (!task) fail('TASK_NOT_FOUND', `Unknown task: ${taskId}`)
       if (task.status === 'replied') fail('INVALID_INPUT', 'This message was already answered')
       const account = await this.#account(task.accountId)
+      if (this.isAccountPaused(task.accountId)) fail('ACCOUNT_PAUSED', 'This mailbox is paused; resume it before answering mail')
       if (!account.password) fail('ACCOUNT_UNAVAILABLE', 'This mailbox has no stored password')
       if (this.#isSuppressed(task.accountId, task.from)) fail('SUPPRESSED', 'This sender opted out of further mail')
       const replyBody = text(body, 'body', { max: MESSAGE_LIMIT })
@@ -1412,27 +1503,39 @@ export class DotmailEngine {
       if (settings.selfIntro) parts.push(settings.selfIntro)
       parts.push(replyBody)
       if (settings.disclosure) parts.push(DISCLOSURE)
+      const recipients = this.#replyRecipients(task, account, settings)
       const message = {
-        to: task.from,
+        to: recipients.to,
+        ...(recipients.cc.length ? { cc: recipients.cc } : {}),
         subject: replySubject,
         body: parts.join('\n\n'),
         messageId,
         inReplyTo: task.messageId ?? null,
         references: [task.messageId, ...(task.references ?? [])].filter(Boolean),
         campaignId: `task:${task.id}`,
-        ...(settings.ccOwner && normalizeAccountEmail(account.email) !== task.from ? { cc: [account.email] } : {}),
       }
       const info = await this.smtp.send({ account, password: account.password, message })
       const accepted = addressList(info?.accepted)
-      if (!isAccepted(accepted, task.from)) fail('SEND_NOT_ACCEPTED', 'The SMTP server did not accept this reply for the sender')
+      if (!isAccepted(accepted, recipients.to[0])) fail('SEND_NOT_ACCEPTED', 'The SMTP server did not accept this reply for the sender')
+      // A partial delivery is real mail to the people who were accepted, so it
+      // is reported rather than pretended away.
+      const rejected = [...recipients.to, ...recipients.cc].filter(address => !isAccepted(accepted, address))
+      if (rejected.length) this.#audit('task_reply_partial', { taskId: task.id, rejected: rejected.slice(0, 8) })
       task.status = 'replied'
       task.repliedAt = this.clock()
       task.replyMessageId = normalizeMessageId(info.messageId) ?? messageId
       this.#state.sentIndex[task.replyMessageId] = { campaignId: `task:${task.id}`, messageId: task.id, recipient: task.from, kind: 'reply' }
-      this.#logMail({ direction: 'out', accountId: account.id, to: task.from, subject: replySubject, taskId: task.id, kind: 'reply' })
-      this.#audit('task_replied', { taskId: task.id, to: task.from, auto: task.ruleId ? 'rule' : 'manual' })
+      this.#logMail({
+        direction: 'out', accountId: account.id, to: recipients.to.join(', '),
+        subject: replySubject, taskId: task.id, kind: 'reply',
+        ...(recipients.cc.length ? { cc: recipients.cc.join(', ') } : {}),
+      })
+      this.#audit('task_replied', {
+        taskId: task.id, to: recipients.to.join(', '), auto: task.ruleId ? 'rule' : 'manual',
+        handoff: recipients.kind, ...(recipients.cc.length ? { cc: recipients.cc.join(', ') } : {}),
+      })
       this.#commit()
-      return { id: task.id, to: task.from, subject: replySubject, messageId: task.replyMessageId }
+      return { id: task.id, to: recipients.to, cc: recipients.cc, handoff: recipients.kind, subject: replySubject, messageId: task.replyMessageId }
     }
   }
 
@@ -1454,9 +1557,19 @@ export class DotmailEngine {
       attachments: Array.isArray(m.attachments)
         ? m.attachments.slice(0, 10).map(a => ({ filename: oneLine(a.filename ?? 'file').slice(0, 120), size: Number(a.size) || 0, contentType: String(a.contentType ?? '').slice(0, 100) }))
         : [],
+      // Real headers only: who this was sent to decides whether the answer
+      // stays with the owner or goes to the whole thread. People quoted in the
+      // body never become recipients.
+      to: addressList(Array.isArray(m.to) ? m.to.map(x => x?.address) : []).slice(0, 20),
+      cc: addressList(Array.isArray(m.cc) ? m.cc.map(x => x?.address) : []).slice(0, 20),
       receivedAt: now, receivedAtIso: new Date(now).toISOString(),
       status: 'new', untrusted: true,
     }
+    const handoff = this.#handoff(task, account)
+    task.handoff = handoff.kind
+    // Kept for display: the panel shows who an answer would reach without
+    // recomputing it on every list call.
+    task.replyTo = handoff.to.slice(0, 8)
     this.#state.tasks ??= {}
     this.#state.tasks[id] = task
     this.#audit('task_received', { taskId: id, from: senderEmail })
@@ -1485,7 +1598,9 @@ export class DotmailEngine {
       return { auto: false, reason: 'no_model' }
     }
     try {
-      const written = await this.composer.compose({ task, settings, rule, account })
+      const handoff = this.#handoff(task, account)
+      const audience = handoff.kind === 'cc' ? 'owner_and_thread' : handoff.kind === 'material' ? 'sender_only' : 'owner_only'
+      const written = await this.composer.compose({ task, settings, rule, account, audience, recipients: handoff })
       const body = String(written?.body ?? '').trim()
       if (!body) return { auto: false, reason: 'empty_reply' }
       // "Write the draft, do not send it" is either a per-message instruction
@@ -1536,7 +1651,7 @@ export class DotmailEngine {
         const sent = await this.#replyToTaskLocked({ taskId: task.id, body: plan.body, subject: plan.subject ?? undefined })
         this.#state.counters[dayKey] += 1
         task.ruleId = plan.rule?.id ?? null
-        out.autoReplied.push({ id: task.id, to: task.from, messageId: sent.messageId })
+        out.autoReplied.push({ id: task.id, to: sent.to, cc: sent.cc ?? [], handoff: sent.handoff, messageId: sent.messageId })
       } catch (error) {
         // An automatic reply that fails must never invent another attempt.
         task.status = 'new'
