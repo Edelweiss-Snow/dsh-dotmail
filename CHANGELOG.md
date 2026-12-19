@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 — 2026-12-19
+
+- **Fixed: saving a mailbox from the panel always failed** with "The Dotmail panel account store is not configured". `DotmailEngine`'s constructor never accepted the injected `uiAccounts` provider, so every panel save/delete hit the fail-closed branch. The existing HTTP test used a stub engine and could not see the wiring bug.
+- **Fixed: deleting a mailbox left its password behind.** Save wrote the secret under `credentialRef(uiCredentialRef(id))` but delete removed `credentialRef(id)` — a different address. The two now agree.
+- Tests: added a real-engine regression test for the provider wiring (including the fail-closed path when no provider is injected) and an end-to-end route test asserting the credential reference written by save is exactly the one deleted (38 total).
+
 ## 0.2.1 — 2026-12-19
 
 - **Mailbox setup is now readable without knowing mail jargon.** Pick 163 / 126, QQ, Gmail, Outlook or "other"; the SMTP/IMAP hosts, ports and encryption mode fill in automatically. Typing an address also auto-detects the provider from its domain.

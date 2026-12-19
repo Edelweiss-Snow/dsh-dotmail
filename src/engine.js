@@ -120,13 +120,16 @@ function isTransient(error) {
 
 /** State machine for approved, paced outreach; transport concerns live in mail.js. */
 export class DotmailEngine {
-  constructor({ store, smtp, inbox, resolveAccount, clock = () => Date.now(), accountsList = [], logger }) {
+  constructor({ store, smtp, inbox, resolveAccount, clock = () => Date.now(), accountsList = [], uiAccounts = null, logger }) {
     this.store = store
     this.smtp = smtp
     this.inbox = inbox
     this.resolveAccount = resolveAccount
     this.clock = clock
     this.accountsList = accountsList
+    // Panel-managed accounts are persisted by the host plugin, which owns the
+    // credential store. Without it the panel save/delete paths fail closed.
+    this.uiAccounts = uiAccounts
     this.logger = logger
     this.queue = Promise.resolve()
   }

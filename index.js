@@ -9,6 +9,7 @@ import { SmtpTransport, ImapInbox } from './src/mail.js'
 import { normalizeAccountEmail, oneLine, DotmailError } from './src/util.js'
 import { defineDotmailTools, APPROVAL_TOOL_NAME } from './src/tools-definition.js'
 import { createDotmailHttpHandler } from './src/http.js'
+import { uiCredentialRef } from './src/accounts.js'
 
 export const name = 'dsh-dotmail'
 export const inject = ['tools', 'credentials', 'userQuestions', 'systemPrompt', 'webServer']
@@ -141,7 +142,9 @@ export function apply(ctx, config) {
     async delete(id, removePassword) {
       await engine.removeUiAccount(id)
       if (removePassword && typeof ctx.credentials.unset === 'function') {
-        try { await ctx.credentials.unset(credentialRef(id)) } catch { /* removing the account already succeeds; stale secret is not addressable */ }
+        // Must match the reference save() wrote: uiCredentialRef(id), not the
+        // bare account id, otherwise deleting a mailbox leaves its secret behind.
+        try { await ctx.credentials.unset(credentialRef(uiCredentialRef(String(id)))) } catch { /* removing the account already succeeds; a stale secret is not addressable */ }
       }
       return { removed: true, id }
     },

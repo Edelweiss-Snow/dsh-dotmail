@@ -408,3 +408,35 @@ test('changing the sending account display name after approval invalidates old a
   assert.notEqual(t.digest, ticket.digest)
   assert.equal(t.from, 'owner@example.test')
 })
+
+test('panel account store: the engine really reaches the injected provider, and fails closed without one', async () => {
+  const calls = []
+  const provider = {
+    async save(definition, password, savePassword) {
+      calls.push(['save', definition.id, password, savePassword])
+      return { id: definition.id, ready: Boolean(password) }
+    },
+    async delete(id, removePassword) {
+      calls.push(['delete', id, removePassword])
+      return { id, removed: true }
+    },
+    list() { return [] },
+  }
+  const wired = makeEngine({ uiAccounts: provider })
+  assert.equal(wired.engine.accountsManager, provider, 'the panel lists accounts through the provider')
+
+  const saved = await wired.engine.saveUiAccount({ id: 'home', email: 'me@example.test' }, 'app-password', true)
+  assert.deepEqual(calls[0], ['save', 'home', 'app-password', true])
+  assert.deepEqual(saved, { id: 'home', ready: true })
+  assert.equal(saved.password, undefined, 'the password is never echoed back to the caller')
+
+  await wired.engine.deleteUiAccount('home', true)
+  assert.deepEqual(calls[1], ['delete', 'home', true])
+
+  // A host that forgets to inject the provider must not silently pretend to save.
+  const unwired = makeEngine()
+  await assert.rejects(unwired.engine.saveUiAccount({ id: 'home' }, 'secret', true),
+    (error) => error.code === 'UI_ACCOUNTS_UNAVAILABLE')
+  await assert.rejects(unwired.engine.deleteUiAccount('home', true),
+    (error) => error.code === 'UI_ACCOUNTS_UNAVAILABLE')
+})

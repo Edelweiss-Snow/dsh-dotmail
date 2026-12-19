@@ -43,13 +43,14 @@ export function fakeInbox(messages = []) {
   }
 }
 
-export function makeEngine({ dir = tempDir(), defaultAccount = account(), smtp = fakeSmtp(), inbox = fakeInbox(), now } = {}) {
+export function makeEngine({ dir = tempDir(), defaultAccount = account(), smtp = fakeSmtp(), inbox = fakeInbox(), now, uiAccounts } = {}) {
   let current = now ?? Date.UTC(2026, 11, 19, 9, 0, 0)
   const store = new JsonStore(path.join(dir, 'state.json'))
   const engine = new DotmailEngine({
     store, smtp, inbox, accountsList: defaultAccount ? [defaultAccount.id] : [],
     resolveAccount: async id => (id === defaultAccount?.id ? defaultAccount : undefined),
     clock: () => current,
+    ...(uiAccounts ? { uiAccounts } : {}),
   })
   return { engine, store, smtp, inbox, dir, setNow: value => { current = value }, advance: ms => { current += ms }, now: () => current }
 }
