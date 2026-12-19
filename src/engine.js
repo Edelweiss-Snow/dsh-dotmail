@@ -2,6 +2,9 @@ import {
   canonicalJson, fail, isoDay, newId, normalizeAccountEmail, normalizeEmail,
   normalizeMessageId, normalizeMessageIds, oneLine, sha256, truncate,
 } from './util.js'
+import {
+  MAX_FILES, MAX_TOTAL_BYTES, UPLOAD_TTL_MS, attachmentView, decodeUpload, totalBytes,
+} from './attachments.js'
 
 const MESSAGE_LIMIT = 20000
 const MAX_RETRIES = 3
@@ -120,7 +123,7 @@ function isTransient(error) {
 
 /** State machine for approved, paced outreach; transport concerns live in mail.js. */
 export class DotmailEngine {
-  constructor({ store, smtp, inbox, resolveAccount, clock = () => Date.now(), accountsList = [], uiAccounts = null, logger }) {
+  constructor({ store, smtp, inbox, resolveAccount, clock = () => Date.now(), accountsList = [], uiAccounts = null, attachments = null, logger }) {
     this.store = store
     this.smtp = smtp
     this.inbox = inbox
@@ -130,6 +133,9 @@ export class DotmailEngine {
     // Panel-managed accounts are persisted by the host plugin, which owns the
     // credential store. Without it the panel save/delete paths fail closed.
     this.uiAccounts = uiAccounts
+    // Content-addressed attachment storage. When absent, the panel-only
+    // attachment routes fail closed instead of pretending to store a file.
+    this.attachments = attachments
     this.logger = logger
     this.queue = Promise.resolve()
   }
@@ -184,6 +190,7 @@ export class DotmailEngine {
       status: this.#status(campaign),
       approvalMode: campaign.policy.approvalMode,
       policy: campaign.policy,
+      attachments: (campaign.attachments ?? []).map(attachmentView),
       counts,
       pendingDrafts: campaign.messages.filter(m => m.status === 'draft').length,
       createdAt: campaign.createdAt,
@@ -283,6 +290,73 @@ export class DotmailEngine {
     })
   }
 
+  #requireAttachmentStore() {
+    if (!this.attachments) fail('ATTACHMENTS_UNAVAILABLE', 'Attachment storage is not configured')
+    return this.attachments
+  }
+
+  #attachmentInUse(hash) {
+    for (const campaign of Object.values(this.#state.campaigns)) {
+      if ((campaign.attachments ?? []).some(a => a.sha256 === hash)) return true
+    }
+    for (const staged of Object.values(this.#state.uploads ?? {})) {
+      if (staged.sha256 === hash) return true
+    }
+    return false
+  }
+
+  /** Forget uploads that never became part of a campaign. */
+  #pruneUploads() {
+    const now = this.clock()
+    for (const [id, staged] of Object.entries(this.#state.uploads ?? {})) {
+      if (now - (staged.uploadedAt ?? 0) <= UPLOAD_TTL_MS) continue
+      delete this.#state.uploads[id]
+      if (!this.#attachmentInUse(staged.sha256)) this.attachments?.remove(staged)
+    }
+  }
+
+  /**
+   * Stage one uploaded file. Nothing is sent and the file is not attached to
+   * any campaign until createCampaign claims it by id.
+   */
+  async stageAttachment({ filename, contentBase64 }) {
+    return this.#serial(async () => {
+      const store = this.#requireAttachmentStore()
+      this.#pruneUploads()
+      const decoded = decodeUpload({ filename, contentBase64 })
+      const staged = Object.values(this.#state.uploads ?? {})
+      if (staged.length >= MAX_FILES) fail('ATTACHMENT_LIMIT', `A send can carry at most ${MAX_FILES} attachments`)
+      if (totalBytes(staged) + decoded.buffer.length > MAX_TOTAL_BYTES) {
+        fail('ATTACHMENT_TOO_LARGE', `Attachments for one send are limited to ${MAX_TOTAL_BYTES / 1048576} MB in total`)
+      }
+      const written = store.write(decoded)
+      const id = newId('att')
+      this.#state.uploads[id] = { id, ...written, uploadedAt: this.clock() }
+      this.#commit()
+      return attachmentView(this.#state.uploads[id])
+    })
+  }
+
+  /** Drop a staged upload the human removed before creating the campaign. */
+  async dropStagedAttachment({ uploadId }) {
+    return this.#serial(async () => {
+      const staged = this.#state.uploads?.[uploadId]
+      if (!staged) return { removed: false }
+      delete this.#state.uploads[uploadId]
+      if (!this.#attachmentInUse(staged.sha256)) this.attachments?.remove(staged)
+      this.#commit()
+      return { removed: true }
+    })
+  }
+
+  listStagedAttachments() {
+    // Read-only view: expired uploads are hidden but pruned on the next write.
+    const now = this.clock()
+    return Object.values(this.#state.uploads ?? {})
+      .filter(staged => now - (staged.uploadedAt ?? 0) <= UPLOAD_TTL_MS)
+      .map(attachmentView)
+  }
+
   /** No network, no mutation: create a local draft campaign. */
   async createCampaign(input) {
     return this.#serial(async () => {
@@ -292,12 +366,24 @@ export class DotmailEngine {
       const subject = text(input.subject, 'subject', { max: 300, multiline: false })
       const body = text(input.body, 'body', { max: MESSAGE_LIMIT })
       const policy = normalizePolicy(input.policy)
+      // Attachments were uploaded first, then claimed here. Validate every
+      // reference before mutating so a bad id cannot leave a half-built draft.
+      const requested = input.attachmentIds === undefined ? [] : input.attachmentIds
+      if (!Array.isArray(requested)) fail('INVALID_ATTACHMENT', 'attachmentIds must be an array')
+      if (requested.length > MAX_FILES) fail('ATTACHMENT_LIMIT', `A send can carry at most ${MAX_FILES} attachments`)
+      const claimed = []
+      for (const uploadId of requested) {
+        const staged = this.#state.uploads?.[uploadId]
+        if (!staged) fail('INVALID_ATTACHMENT', 'An attachment expired or was removed; add it again')
+        claimed.push({ id: staged.id, filename: staged.filename, size: staged.size, sha256: staged.sha256 })
+      }
       const now = this.#audit('campaign_created', { campaignId: null })
       const id = newId('cmp')
       this.#state.campaigns[id] = {
-        id, name, accountId, subject, body, policy, createdAt: new Date(now).toISOString(),
+        id, name, accountId, subject, body, policy, attachments: claimed, createdAt: new Date(now).toISOString(),
         updatedAt: new Date(now).toISOString(), cancelled: false, messages: [], approvals: [],
       }
+      for (const a of claimed) delete this.#state.uploads[a.id]
       this.#state.audit.at(-1).campaignId = id
       this.#commit()
       return this.#summary(this.#state.campaigns[id])
@@ -434,6 +520,9 @@ export class DotmailEngine {
       campaignId: campaign.id, accountId: campaign.accountId,
       sender: { email: sender.email, name: sender.name ?? '' },
       approvalMode: campaign.policy.approvalMode, policy: campaign.policy, messages: manifest,
+      // Bind the exact bytes a human reviewed: name, size and SHA-256. Without
+      // this an approved draft could be sent with a different file attached.
+      attachments: (campaign.attachments ?? []).map(a => ({ filename: a.filename, size: a.size, sha256: a.sha256 })),
     }))
   }
 
@@ -491,6 +580,7 @@ export class DotmailEngine {
       return {
         campaignId, empty: false, digest, count: manifest.length, mode: campaign.policy.approvalMode,
         from: account.email, fromName: account.name ?? '',
+        attachments: (campaign.attachments ?? []).map(attachmentView),
         remainingDrafts: drafts.length - manifest.length,
         preview: manifest.map(m => ({ kind: m.kind, to: m.to, subject: m.subject, body: m.body })),
       }
@@ -547,6 +637,14 @@ export class DotmailEngine {
       campaign.updatedAt = new Date(this.clock()).toISOString()
       this.#audit('campaign_cancelled', { campaignId })
       this.#commit()
+      // A cancelled campaign can never send, so its blobs are dead weight.
+      // Keep any blob another campaign or a staged upload still references.
+      for (const meta of campaign.attachments ?? []) {
+        const stillUsed = Object.values(this.#state.campaigns)
+          .some(c => c.id !== campaign.id && (c.attachments ?? []).some(a => a.sha256 === meta.sha256)) ||
+          Object.values(this.#state.uploads ?? {}).some(a => a.sha256 === meta.sha256)
+        if (!stillUsed) this.attachments?.remove(meta)
+      }
       return this.#summary(campaign)
     })
   }
@@ -653,6 +751,23 @@ export class DotmailEngine {
         const midnight = new Date(currentNow); midnight.setUTCHours(24, 0, 0, 0)
         result.stoppedReason = 'daily_limit'; result.nextAllowedAt = midnight.toISOString(); break
       }
+      // Re-hash every attachment before claiming a send slot. If the bytes on
+      // disk no longer match what the human approved, block this message
+      // without spending quota and without an SMTP handoff.
+      let outgoing
+      try {
+        outgoing = (campaign.attachments ?? []).map(meta => ({
+          filename: meta.filename,
+          path: this.#requireAttachmentStore().verify(meta),
+        }))
+      } catch (error) {
+        m.status = 'failed'
+        m.lastError = `${error?.code ?? 'ATTACHMENT_ERROR'}: ${oneLine(error?.message ?? 'attachment problem').slice(0, 300)}`
+        this.#audit('send_blocked_attachment', { campaignId: campaign.id, messageId: m.id, code: String(error?.code ?? 'ATTACHMENT_ERROR') })
+        result.failed.push({ id: m.id, to: m.email, reason: m.lastError, attempts: m.attempts, attachmentBlocked: true })
+        this.#commit()
+        continue
+      }
       m.status = 'sending'; m.attempts += 1; m.lastAttemptAt = currentNow
       delete m.nextAttemptAt; delete m.lastError
       this.#state.counters[dayKey] += 1
@@ -665,6 +780,7 @@ export class DotmailEngine {
           message: {
             to: m.email, subject: m.subject, body: m.body, messageId: m.messageId,
             inReplyTo: m.inReplyTo ?? null, references: m.references ?? [], campaignId: campaign.id,
+            attachments: outgoing,
           },
         })
         const accepted = addressList(info?.accepted)

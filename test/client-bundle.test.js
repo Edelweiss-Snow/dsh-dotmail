@@ -284,7 +284,7 @@ test('compose defaults to per-message approval so a new send never starts in bat
   const radios = [...document.querySelectorAll('input[type=radio]')]
   assert.equal(radios.length, 2)
   assert.equal(radios[0].checked, true, 'first radio is the default')
-  assert.match(radios[0].parentElement.textContent, /逐封/, 'the default is per-message approval')
+  assert.match(radios[0].parentElement.textContent, /逐封|modePerMessage/, 'the default is per-message approval')
   assert.equal(radios[1].checked, false, 'batch is opt-in only')
 
   const setValue = async (element, value) => {
@@ -295,7 +295,7 @@ test('compose defaults to per-message approval so a new send never starts in bat
     })
   }
   const textareas = [...document.querySelectorAll('textarea')]
-  await setValue(document.querySelector('input[placeholder="{{name}}，周五晚餐？"]'), '周末有空吗')
+  await setValue(document.querySelector('input[placeholder="subjectPh"]'), '周末有空吗')
   await setValue(textareas[0], '你好 {{name}}，周末有空吗？')
   await setValue(textareas[1], 'alice@example.test, Alice')
 

@@ -140,3 +140,41 @@ test('route error paths answer with a typed code instead of crashing', async () 
   assert.equal(guarded.status, 409)
   assert.equal(guarded.json.error.code, 'ACCOUNT_MANAGED_BY_CONFIG')
 })
+
+test('attachments travel from the upload route into the approval ticket', async () => {
+  const handler = mountPlugin()
+
+  const upload = await post(handler, 'attachments/upload', {
+    filename: '菜单.pdf',
+    contentBase64: Buffer.from('menu-bytes', 'utf8').toString('base64'),
+  })
+  assert.equal(upload.status, 200, upload.json?.error?.message)
+  assert.match(upload.json.data.sha256, /^[a-f0-9]{64}$/)
+
+  const created = await post(handler, 'campaigns/create', {
+    accountId: 'work', name: '带附件', subject: '你好 {{name}}', body: '正文',
+    recipients: [{ email: 'alice@example.test', name: 'Alice' }],
+    attachmentIds: [upload.json.data.id],
+  })
+  assert.equal(created.status, 200, created.json?.error?.message)
+
+  const ticket = await post(handler, 'campaigns/ticket', { campaignId: created.json.data.campaignId })
+  assert.equal(ticket.status, 200, ticket.json?.error?.message)
+  assert.equal(ticket.json.data.attachments.length, 1)
+  assert.equal(ticket.json.data.attachments[0].filename, '菜单.pdf')
+  assert.equal(ticket.json.data.attachments[0].sha256, upload.json.data.sha256)
+
+  // A file whose name escapes the storage directory is refused, not normalized
+  // into something surprising.
+  const odd = await post(handler, 'attachments/upload', { filename: '   ', contentBase64: 'YWJj' })
+  assert.equal(odd.status, 400)
+  assert.equal(odd.json.error.code, 'INVALID_ATTACHMENT')
+
+  // An unknown upload id cannot be smuggled into a campaign.
+  const stale = await post(handler, 'campaigns/create', {
+    accountId: 'work', name: 'x', subject: 's', body: 'b',
+    recipients: [{ email: 'bob@example.test', name: 'Bob' }], attachmentIds: ['att_gone'],
+  })
+  assert.equal(stale.status, 400)
+  assert.equal(stale.json.error.code, 'INVALID_ATTACHMENT')
+})

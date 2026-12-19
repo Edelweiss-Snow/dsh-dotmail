@@ -16,6 +16,7 @@ function freshState() {
     suppressed: {},
     cursors: {},
     counters: {},
+    uploads: {},
     audit: [],
   }
 }

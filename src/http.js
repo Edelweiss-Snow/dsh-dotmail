@@ -3,6 +3,9 @@ import { DotmailError, fail, oneLine } from './util.js'
 
 const API_PREFIX = '/api/dotmail'
 const BODY_LIMIT = 512 * 1024
+// One attachment payload arrives base64-encoded, so allow for the 10 MB file
+// limit plus encoding overhead. Everything else keeps the small default.
+const UPLOAD_BODY_LIMIT = 16 * 1024 * 1024
 const MUTATING = new Set(['POST'])
 const SAFE_METHODS = new Set(['GET', 'HEAD'])
 
@@ -11,8 +14,10 @@ function failForStatus(code, fallback) {
   if (['ACCOUNT_IN_USE', 'ACCOUNT_ID_CONFLICT', 'ACCOUNT_MANAGED_BY_CONFIG', 'APPROVAL_STALE', 'STALE_STATE',
     'CAMPAIGN_CANCELLED', 'CAMPAIGN_LIMIT', 'SUPPRESSED', 'ACCOUNT_UNAVAILABLE'].includes(code)) return 409
   if (code === 'USER_REQUIRED') return 403
-  if (code === 'UNTHREADABLE_REPLY') return 400
-  if (['DOTMAIL_UNAVAILABLE', 'CREDENTIAL_WRITE_FAILED', 'UI_ACCOUNTS_UNAVAILABLE'].includes(code)) return 503
+  if (code === 'UNTHREADABLE_REPLY' || code === 'INVALID_ATTACHMENT' || code === 'ATTACHMENT_LIMIT') return 400
+  if (code === 'ATTACHMENT_TOO_LARGE') return 413
+  if (code === 'ATTACHMENT_CHANGED' || code === 'ATTACHMENT_MISSING') return 409
+  if (['DOTMAIL_UNAVAILABLE', 'CREDENTIAL_WRITE_FAILED', 'UI_ACCOUNTS_UNAVAILABLE', 'ATTACHMENTS_UNAVAILABLE'].includes(code)) return 503
   // STORE_UNREADABLE / STORE_WRITE_FAILED stay 500: the local state store is the
   // server's own problem, not something the caller can correct.
   return fallback
@@ -47,15 +52,15 @@ export function trustedRequest(req) {
   } catch { return false }
 }
 
-async function readJson(req) {
+async function readJson(req, limit = BODY_LIMIT) {
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers?.['content-type'] ?? '')) fail('UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json')
   const length = Number(req.headers?.['content-length'] ?? 0)
-  if (Number.isFinite(length) && length > BODY_LIMIT) fail('BODY_TOO_LARGE', 'Request body is too large')
+  if (Number.isFinite(length) && length > limit) fail('BODY_TOO_LARGE', 'Request body is too large')
   const chunks = []
   let total = 0
   for await (const chunk of req) {
     total += chunk.length
-    if (total > BODY_LIMIT) fail('BODY_TOO_LARGE', 'Request body is too large')
+    if (total > limit) fail('BODY_TOO_LARGE', 'Request body is too large')
     chunks.push(chunk)
   }
   if (total === 0) return {}
@@ -122,7 +127,7 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         const data = { accounts, campaigns, replies, counts, serverNow: new Date().toISOString() }
         return sendOk(res, data)
       }
-      const body = await readJson(req)
+      const body = await readJson(req, route === 'attachments/upload' ? UPLOAD_BODY_LIMIT : BODY_LIMIT)
       if (route === 'accounts/save') {
         const id = body.id === undefined || body.id === null || body.id === '' ? undefined : body.id
         if (id !== undefined && typeof id !== 'string') fail('BAD_ACCOUNT_CONFIG', 'Account id must be a string')
@@ -149,11 +154,26 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         const result = await engine.deleteUiAccount(body.accountId, true)
         return sendOk(res, result)
       }
+      if (route === 'attachments/upload') {
+        if (typeof engine.stageAttachment !== 'function') fail('ATTACHMENTS_UNAVAILABLE', 'Attachment storage is not mounted')
+        const staged = await engine.stageAttachment({ filename: body.filename, contentBase64: body.contentBase64 })
+        return sendOk(res, staged)
+      }
+      if (route === 'attachments/remove') {
+        if (typeof body.uploadId !== 'string' || !body.uploadId) fail('INVALID_INPUT', 'uploadId is required')
+        return sendOk(res, await engine.dropStagedAttachment({ uploadId: body.uploadId }))
+      }
       if (route === 'campaigns/create') {
         if (!Array.isArray(body.recipients) || body.recipients.length === 0) fail('INVALID_INPUT', 'At least one recipient is required')
         // Only whitelisted fields reach the engine; UI metadata is ignored.
         const input = { accountId: body.accountId, name: body.name, subject: body.subject, body: body.body }
         if (body.policy !== undefined) input.policy = body.policy
+        if (body.attachmentIds !== undefined) {
+          if (!Array.isArray(body.attachmentIds) || body.attachmentIds.some(id => typeof id !== 'string' || !id)) {
+            fail('INVALID_ATTACHMENT', 'attachmentIds must be an array of upload ids')
+          }
+          input.attachmentIds = body.attachmentIds
+        }
         const campaign = await engine.createCampaign(input)
         try {
           const added = await engine.addRecipients({ campaignId: campaign.id, recipients: body.recipients })

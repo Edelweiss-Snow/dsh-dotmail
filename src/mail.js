@@ -68,6 +68,11 @@ export class SmtpTransport {
         messageId: message.messageId,
         inReplyTo: message.inReplyTo ?? undefined,
         references: message.references?.length ? message.references : undefined,
+        // Paths were re-hashed by the engine immediately before this call; the
+        // approval digest binds filename + size + SHA-256, not the path.
+        ...(message.attachments?.length
+          ? { attachments: message.attachments.map(a => ({ filename: a.filename, path: a.path })) }
+          : {}),
         headers: {
           'X-DSH-Dotmail-Campaign': message.campaignId,
           'Auto-Submitted': 'no',

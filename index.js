@@ -10,6 +10,7 @@ import { normalizeAccountEmail, oneLine, DotmailError } from './src/util.js'
 import { defineDotmailTools, APPROVAL_TOOL_NAME } from './src/tools-definition.js'
 import { createDotmailHttpHandler } from './src/http.js'
 import { uiCredentialRef } from './src/accounts.js'
+import { AttachmentStore } from './src/attachments.js'
 
 export const name = 'dsh-dotmail'
 export const inject = ['tools', 'credentials', 'userQuestions', 'systemPrompt', 'webServer']
@@ -117,6 +118,9 @@ export function apply(ctx, config) {
   const ids = new Set(); for (const a of accounts) { if (ids.has(a.id)) throw new DotmailError('BAD_ACCOUNT_CONFIG', `Duplicate account id: ${a.id}`); ids.add(a.id) }
   const dataDir = config.dataDir ? path.resolve(config.dataDir) : path.join(os.homedir(), '.dsh-dotmail')
   const store = new JsonStore(path.join(dataDir, 'state.json'))
+  // Files live beside the state file, content-addressed by SHA-256 so the
+  // approval digest can bind the exact bytes a human reviewed.
+  const attachmentStore = new AttachmentStore(path.join(dataDir, 'attachments'))
   const resolveAccount = async id => {
     const a = accounts.find(x => x.id === id) ?? store.state.uiAccounts?.[id]
     if (!a?.smtp?.host) return undefined
@@ -151,7 +155,7 @@ export function apply(ctx, config) {
   }
   const engine = new DotmailEngine({
     store, smtp: new SmtpTransport(), inbox: new ImapInbox(), resolveAccount,
-    accountsList: accounts.map(a => a.id), clock: () => Date.now(), uiAccounts,
+    accountsList: accounts.map(a => a.id), clock: () => Date.now(), uiAccounts, attachments: attachmentStore,
   })
   const tool = spec => defineTool({
     name: spec.name, description: spec.description, parameters: spec.parameters,

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4 — 2026-12-19
+
+- **Attachments.** The compose screen can now attach up to 5 files (10 MB each, 20 MB per send). Files are stored content-addressed by SHA-256 next to the local state, and the approval digest binds each file's name, size and hash. Immediately before the SMTP handoff the engine re-hashes every blob: if the bytes changed or the file is gone, the message is marked failed and **nothing is sent**.
+- Staged uploads that never join a campaign expire after 2 hours; cancelling a campaign deletes blobs that nothing else references.
+- **Compose screen is readable without knowing template syntax.** `{{name}}` is no longer something you have to type from memory: buttons insert "recipient name", "recipient email" or a custom variable, and a live preview shows the exact subject and body the first recipient will receive. Variables that some recipients lack are reported before any draft is created instead of failing at creation time.
+- The optional reminder is now collapsed by default, and its trigger is described in plain language.
+- Tests: 9 new ones covering name sanitizing, the claim step, digest binding, tampered and missing blobs, the file limit, and the upload route end to end (51 total).
+
 ## 0.2.3 — 2026-12-19
 
 Audit pass after the account-store bug, focused on the gap that let it through: tests that ran against stub engines.

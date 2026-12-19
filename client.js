@@ -124,6 +124,36 @@ window.__ModuleLoader__.load({
       receivingTitle: '同时收信（IMAP）',
       receivingHelp: '开启后才能在「收件箱」读回复。只发信可以先不开。',
       portHint: '换端口会自动切换加密方式：465/993 直接加密，587/143 用 STARTTLS。',
+      campaignNameHelp: '只有你看得到的备注，可留空',
+      campaignNamePh: '例如：12 月餐厅预约',
+      subjectPh: '填这封邮件的主题',
+      bodyPh: '在这里写正文。想放对方名字，就点下面的「插入名字」。',
+      bodyHelpNew: '写在双花括号里的内容会换成每个人的信息；不用也可以，纯文本照样发。',
+      insertVar: '插入：',
+      varName: '对方名字',
+      varEmail: '对方邮箱',
+      varCustom: '别的变量…',
+      customVarPrompt: '变量名（字母或数字，例如 venue）',
+      previewTitle: '对方实际会看到',
+      previewNote: '按第一位收件人预览',
+      previewTo: '主题',
+      missingVars: '这些变量有人没填：',
+      recipientsShort: '位收件人缺',
+      recipientsHelpNew: '每行一位：邮箱, 名字, 变量=值。名字和变量都可以省略。',
+      attachmentsTitle: '附件（可选）',
+      attachmentsHelp: '最多 5 个文件，单个不超过 10 MB。附件内容会写进审批记录：批准之后文件被换掉，就发不出去。',
+      addFile: '选择文件',
+      uploading: '正在上传…',
+      removeFile: '移除',
+      attachLimit: '一次最多 5 个附件',
+      attachTooBig: '超过 10 MB，无法添加',
+      approvalModeTitle: '怎么批准',
+      modePerMessage: '逐封确认（推荐，每封单独批准）',
+      modeBatch: '批量确认（一次最多 4 封，需完整展开核对）',
+      followUpHours: '间隔（小时）',
+      followUpHelp: '可选。初始邮件被对方服务器接受后，如果一直没回信，就发一封提醒。提醒同样需要你单独批准。',
+      moreOptions: '可选：没回复时提醒一次',
+      attachApprovedNote: '以下附件会一起发出；批准即锁定这些文件当前的内容。',
     }
     const en = {
       panel: 'Dotmail', title: 'Dotmail', subtitle: 'Review the exact drafts, tick to confirm, then send.',
@@ -172,6 +202,36 @@ window.__ModuleLoader__.load({
       secureShort: 'Direct TLS',
       receivingTitle: 'Also receive mail (IMAP)', receivingHelp: 'Needed to read replies in the Inbox tab.',
       portHint: 'Changing the port switches encryption: 465/993 direct TLS, 587/143 STARTTLS.',
+      campaignNameHelp: 'A note only you see; optional',
+      campaignNamePh: 'e.g. December restaurant outreach',
+      subjectPh: 'Subject line',
+      bodyPh: 'Write the body here. Use the buttons below to drop in the recipient name.',
+      bodyHelpNew: 'Anything in double braces is replaced per recipient. Plain text works too.',
+      insertVar: 'Insert:',
+      varName: 'recipient name',
+      varEmail: 'recipient email',
+      varCustom: 'another variable…',
+      customVarPrompt: 'Variable name (letters/digits, e.g. venue)',
+      previewTitle: 'What they will actually receive',
+      previewNote: 'previewed with the first recipient',
+      previewTo: 'Subject',
+      missingVars: 'Missing values for:',
+      recipientsShort: 'recipients lack it',
+      recipientsHelpNew: 'One per line: email, name, key=value. Name and variables are optional.',
+      attachmentsTitle: 'Attachments (optional)',
+      attachmentsHelp: 'Up to 5 files, 10 MB each. The approval record binds their contents: if a file changes after approval, the send is blocked.',
+      addFile: 'Choose files',
+      uploading: 'Uploading…',
+      removeFile: 'Remove',
+      attachLimit: 'At most 5 attachments',
+      attachTooBig: 'is over 10 MB and was skipped',
+      approvalModeTitle: 'How to approve',
+      modePerMessage: 'One at a time (recommended)',
+      modeBatch: 'Batch (max 4 fully shown)',
+      followUpHours: 'Gap (hours)',
+      followUpHelp: 'Optional. After the first email is accepted and no reply arrives, send one reminder. It still needs its own approval.',
+      moreOptions: 'Optional: one reminder if no reply',
+      attachApprovedNote: 'These files are sent along; approving locks their current contents.',
     }
 
     function apiFactory(t) {
@@ -197,6 +257,8 @@ window.__ModuleLoader__.load({
       }
       return {
         state: () => request('state'),
+        uploadAttachment: body => request('attachments/upload', body),
+        removeAttachment: body => request('attachments/remove', body),
         saveAccount: body => request('accounts/save', body),
         testAccount: body => request('accounts/test', body),
         deleteAccount: body => request('accounts/delete', body),
@@ -555,6 +617,14 @@ window.__ModuleLoader__.load({
               h('strong', null, draft.to)),
             h('div', { className: 'dm-draft-subject' }, draft.subject),
             h('pre', { className: 'dm-draft-body' }, draft.body)))),
+        ticket.attachments?.length
+          ? h('div', { className: 'dm-attach-block' },
+            h('p', { className: 'dm-help' }, t('attachApprovedNote')),
+            h('div', { className: 'dm-attach-list' }, ticket.attachments.map(a =>
+              h('div', { className: 'dm-attach', key: a.id || a.sha256 },
+                h('span', { className: 'dm-ellipsis' }, a.filename),
+                h('span', { className: 'dm-muted' }, fmtSize(a.size))))))
+          : null,
         ticket.remainingDrafts > 0
           ? h('p', { className: 'dm-help' }, `本批之外还有 ${ticket.remainingDrafts} 封草稿，需要下一轮单独确认。`)
           : null,
@@ -679,69 +749,211 @@ window.__ModuleLoader__.load({
               : null)))
     }
 
+    // ---------- compose helpers ----------
+    const MAX_ATTACHMENTS_UI = 5
+    const MAX_FILE_MB = 10
+
+    /** Replace {{var}} with supplied values; report anything the recipient lacks. */
+    function renderTemplate(template, values) {
+      const missing = new Set()
+      const text = String(template ?? '').replace(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g, (_, key) => {
+        if (Object.hasOwn(values, key) && values[key] !== undefined && values[key] !== '') return String(values[key])
+        missing.add(key)
+        return `〔缺少 ${key}〕`
+      })
+      return { text, missing: [...missing] }
+    }
+
+    function templateVariables(template) {
+      const out = new Set()
+      for (const m of String(template ?? '').matchAll(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g)) out.add(m[1])
+      return out
+    }
+
+    function fmtSize(bytes) {
+      const n = Number(bytes) || 0
+      return n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+    }
+
+    function readAsBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onerror = () => reject(new Error('读取文件失败'))
+        reader.onload = () => {
+          const result = String(reader.result ?? '')
+          const comma = result.indexOf(',')
+          resolve(comma >= 0 ? result.slice(comma + 1) : result)
+        }
+        reader.readAsDataURL(file)
+      })
+    }
+
     function Compose({ api, t, state, onCreated }) {
       const accounts = (state?.accounts ?? []).filter(a => a.ready)
       const [form, setForm] = useState({
         accountId: accounts[0]?.id ?? '', name: '', subject: '', body: '', recipients: '',
         followUpHours: '', followUpSubject: '', followUpBody: '', approvalMode: 'per_message',
+        attachments: [],
       })
       const [parsed, setParsed] = useState({ recipients: [], errors: [] })
-      const [busy, setBusy] = useState(false)
+      const [busy, setBusy] = useState('')
       const [error, setError] = useState('')
       const set = patch => setForm(prev => ({ ...prev, ...patch }))
       useEffect(() => { setParsed(parseRecipients(form.recipients)) }, [form.recipients])
       if (!accounts.length) return h('div', { className: 'dm-empty' }, t('noAccounts'))
+
+      const first = parsed.recipients[0]
+      const usedVariables = useMemo(() => new Set([...templateVariables(form.subject), ...templateVariables(form.body)]), [form.subject, form.body])
+      const preview = useMemo(() => {
+        if (!first) return null
+        const values = { ...first.variables, name: first.name ?? '', email: first.email }
+        const subject = renderTemplate(form.subject, values)
+        const body = renderTemplate(form.body, values)
+        return { subject: subject.text, body: body.text, missing: [...new Set([...subject.missing, ...body.missing])] }
+      }, [first, form.subject, form.body])
+      // Which variables does the template ask for that at least one recipient lacks?
+      const gaps = useMemo(() => {
+        const bad = new Map()
+        for (const r of parsed.recipients) {
+          const values = { ...r.variables, name: r.name ?? '', email: r.email }
+          for (const key of usedVariables) {
+            if (!Object.hasOwn(values, key) || values[key] === '') {
+              if (!bad.has(key)) bad.set(key, [])
+              bad.get(key).push(r.email)
+            }
+          }
+        }
+        return [...bad.entries()]
+      }, [parsed.recipients, usedVariables])
+
+      const insert = (token, field) => set({ [field]: `${form[field]}${form[field] && !/\s$/.test(form[field]) ? ' ' : ''}${token}` })
+      const insertCustom = (field) => {
+        const name = window.prompt(t('customVarPrompt'))
+        if (!name) return
+        const clean = String(name).trim().replace(/[^A-Za-z0-9_]/g, '')
+        if (!clean) return
+        insert(`{{${clean}}}`, field)
+      }
+
+      const onFiles = async (event) => {
+        const files = Array.from(event.target.files ?? [])
+        event.target.value = ''
+        if (!files.length) return
+        setError(''); setBusy('upload')
+        try {
+          for (const file of files) {
+            if (form.attachments.length >= MAX_ATTACHMENTS_UI) { setError(t('attachLimit')); break }
+            if (file.size > MAX_FILE_MB * 1024 * 1024) { setError(`${file.name}: ${t('attachTooBig')}`); continue }
+            const contentBase64 = await readAsBase64(file)
+            const meta = await api.uploadAttachment({ filename: file.name, contentBase64 })
+            setForm(prev => ({ ...prev, attachments: [...prev.attachments, meta] }))
+          }
+        } catch (e) { setError(e.message) } finally { setBusy('') }
+      }
+
+      const removeAttachment = async (meta) => {
+        setForm(prev => ({ ...prev, attachments: prev.attachments.filter(a => a.id !== meta.id) }))
+        try { await api.removeAttachment({ uploadId: meta.id }) } catch { /* staged upload expires on its own */ }
+      }
+
       const submit = async () => {
         setError('')
         if (parsed.errors.length) { setError(parsed.errors.join('；')); return }
         if (!parsed.recipients.length) { setError(t('recipientsLabel')); return }
         if (!form.accountId) { setError(t('fromAccount')); return }
-        setBusy(true)
+        if (gaps.length) {
+          setError(`${t('missingVars')} ${gaps.map(([key, who]) => `{{${key}}}（${who.slice(0, 3).join('、')}${who.length > 3 ? '…' : ''}）`).join('，')}`)
+          return
+        }
+        setBusy('create')
         try {
           const policy = { approvalMode: form.approvalMode }
           if (form.followUpHours && Number(form.followUpHours) > 0 && form.followUpSubject && form.followUpBody) {
             policy.followUp = { afterHours: Number(form.followUpHours), subject: form.followUpSubject, body: form.followUpBody }
           }
           const created = await api.createCampaign({
-            accountId: form.accountId, name: form.name || form.subject || 'Dotmail', subject: form.subject, body: form.body,
-            recipients: parsed.recipients, policy,
+            accountId: form.accountId, name: form.name || form.subject || 'Dotmail',
+            subject: form.subject, body: form.body, recipients: parsed.recipients, policy,
+            ...(form.attachments.length ? { attachmentIds: form.attachments.map(a => a.id) } : {}),
           })
           onCreated?.(created.campaignId)
-        } catch (e) { setError(e.message) } finally { setBusy(false) }
+        } catch (e) { setError(e.message) } finally { setBusy('') }
       }
+
+      const variableRow = (field) => h('div', { className: 'dm-var-row' },
+        h('span', { className: 'dm-var-label' }, t('insertVar')),
+        h('button', { type: 'button', className: 'dm-var', onClick: () => insert('{{name}}', field) }, `{{name}} ${t('varName')}`),
+        h('button', { type: 'button', className: 'dm-var', onClick: () => insert('{{email}}', field) }, `{{email}} ${t('varEmail')}`),
+        h('button', { type: 'button', className: 'dm-var', onClick: () => insertCustom(field) }, t('varCustom')))
+
       return h('div', { className: 'dm-stack' },
         h(ErrorNote, { error }),
         h(Card, { title: t('composeTitle') },
           h('div', { className: 'dm-grid2' },
-            h(Field, { label: t('campaignName') }, h('input', { value: form.name, onChange: e => set({ name: e.target.value }) })),
             h(Field, { label: t('fromAccount') },
               h('select', { value: form.accountId, onChange: e => set({ accountId: e.target.value }) },
-                accounts.map(a => h('option', { key: a.id, value: a.id }, `${a.email} (${a.id})`))))),
-          h(Field, { label: t('subject') }, h('input', { value: form.subject, onChange: e => set({ subject: e.target.value }), placeholder: '{{name}}，周五晚餐？' })),
-          h(Field, { label: t('bodyLabel'), help: t('bodyHelp') },
-            h('textarea', { rows: 8, value: form.body, onChange: e => set({ body: e.target.value }) })),
-          h(Field, { label: t('recipientsLabel'), help: `${t('recipientsHelp')} — ${t('recipientExample')}` },
-            h('textarea', { rows: 5, value: form.recipients, onChange: e => set({ recipients: e.target.value }) })),
+                accounts.map(a => h('option', { key: a.id, value: a.id }, `${a.email}`)))),
+            h(Field, { label: t('campaignName'), help: t('campaignNameHelp') },
+              h('input', { value: form.name, onChange: e => set({ name: e.target.value }), placeholder: t('campaignNamePh') }))),
+          h(Field, { label: t('subject') },
+            h('input', { value: form.subject, onChange: e => set({ subject: e.target.value }), placeholder: t('subjectPh') })),
+          variableRow('subject'),
+          h(Field, { label: t('bodyLabel'), help: t('bodyHelpNew') },
+            h('textarea', { rows: 8, value: form.body, onChange: e => set({ body: e.target.value }), placeholder: t('bodyPh') })),
+          variableRow('body'),
+          preview
+            ? h('div', { className: 'dm-preview' },
+              h('div', { className: 'dm-preview-head' }, t('previewTitle'),
+                h('span', { className: 'dm-muted' }, ` · ${t('previewNote')}`)),
+              h('div', { className: 'dm-preview-row' }, h('span', { className: 'dm-muted' }, t('previewTo')), h('strong', null, preview.subject || '—')),
+              h('pre', { className: 'dm-preview-body' }, preview.body || '—'),
+              preview.missing.length
+                ? h('div', { className: 'dm-note dm-note-bad' }, `${t('missingVars')} ${preview.missing.map(k => `{{${k}}}`).join('、')}`)
+                : null)
+            : null),
+        h(Card, { title: t('recipientsLabel') },
+          h(Field, { label: t('recipientsLabel'), help: t('recipientsHelpNew') },
+            h('textarea', { rows: 5, value: form.recipients, onChange: e => set({ recipients: e.target.value }), placeholder: t('recipientExample') })),
           parsed.recipients.length
             ? h('div', { className: 'dm-chips' }, parsed.recipients.map((r, i) =>
               h('span', { className: 'dm-chip', key: `${r.email}-${i}` }, r.name ? `${r.name} <${r.email}>` : r.email)))
             : null,
           parsed.errors.length ? h('div', { className: 'dm-note dm-note-bad' }, parsed.errors.join('；')) : null,
-          h('h4', { className: 'dm-subhead' }, '批准方式'),
+          gaps.length
+            ? h('div', { className: 'dm-note dm-note-bad' },
+              `${t('missingVars')} ${gaps.map(([key, who]) => `{{${key}}}（${who.length} ${t('recipientsShort')}）`).join('、')}`)
+            : null),
+        h(Card, { title: t('attachmentsTitle') },
+          h('p', { className: 'dm-help' }, t('attachmentsHelp')),
+          h('div', { className: 'dm-row' },
+            h('label', { className: 'dm-btn dm-btn-default dm-file' },
+              busy === 'upload' ? t('uploading') : t('addFile'),
+              h('input', { type: 'file', multiple: true, style: { display: 'none' }, onChange: onFiles }))),
+          form.attachments.length
+            ? h('div', { className: 'dm-attach-list' }, form.attachments.map(a =>
+              h('div', { className: 'dm-attach', key: a.id },
+                h('span', { className: 'dm-ellipsis' }, a.filename),
+                h('span', { className: 'dm-muted' }, fmtSize(a.size)),
+                h('button', { type: 'button', className: 'dm-link', onClick: () => removeAttachment(a) }, t('removeFile')))))
+            : null),
+        h(Card, { title: t('approvalModeTitle') },
           h('div', { className: 'dm-inline' },
             h('label', { className: 'dm-inline' },
               h('input', { type: 'radio', checked: form.approvalMode === 'per_message', onChange: () => set({ approvalMode: 'per_message' }) }),
-              h('span', null, '逐封确认（推荐，每封单独批准）')),
+              h('span', null, t('modePerMessage'))),
             h('label', { className: 'dm-inline' },
               h('input', { type: 'radio', checked: form.approvalMode === 'batch', onChange: () => set({ approvalMode: 'batch' }) }),
-              h('span', null, '批量确认（一次最多 4 封，需完整展开核对）'))),
-          h('h4', { className: 'dm-subhead' }, t('followUp')),
+              h('span', null, t('modeBatch'))))),
+        h('details', { className: 'dm-advanced' },
+          h('summary', null, t('moreOptions')),
+          h('p', { className: 'dm-help' }, t('followUpHelp')),
           h('div', { className: 'dm-grid3' },
-            h(Field, { label: t('followUpDays') }, h('input', { type: 'number', min: 1, max: 720, value: form.followUpHours, onChange: e => set({ followUpHours: e.target.value }) })),
+            h(Field, { label: t('followUpHours') }, h('input', { type: 'number', min: 1, max: 720, value: form.followUpHours, onChange: e => set({ followUpHours: e.target.value }), placeholder: '24' })),
             h(Field, { label: t('followUpSubject') }, h('input', { value: form.followUpSubject, onChange: e => set({ followUpSubject: e.target.value }) })),
-            h(Field, { label: t('followUpBody') }, h('input', { value: form.followUpBody, onChange: e => set({ followUpBody: e.target.value }) }))),
-          h('div', { className: 'dm-row' },
-            h(Button, { kind: 'primary', disabled: busy, onClick: submit }, busy ? t('creating') : t('createDrafts')))))
+            h(Field, { label: t('followUpBody') }, h('input', { value: form.followUpBody, onChange: e => set({ followUpBody: e.target.value }) })))),
+        h('div', { className: 'dm-row' },
+          h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: submit },
+            busy === 'create' ? t('creating') : t('createDrafts'))))
     }
 
     function Inbox({ api, t, state, onError, onReplyDrafted }) {
@@ -1011,6 +1223,20 @@ window.__ModuleLoader__.load({
 .dm-advanced>summary::-webkit-details-marker{display:none}
 .dm-advanced>summary::before{content:'▸ ';color:var(--dsw-alias-label-caption)}
 .dm-advanced[open]>summary::before{content:'▾ '}
+.dm-var-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:-4px 0 12px}
+.dm-var-label{font-size:12px;color:var(--dsw-alias-label-caption);margin-right:2px}
+.dm-var{font:inherit;font-size:12px;padding:3px 10px;border-radius:999px;cursor:pointer;border:1px dashed var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary)}
+.dm-var:hover{border-style:solid;color:var(--dsw-alias-label-primary)}
+.dm-preview{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-2);padding:12px 14px;margin-top:6px}
+.dm-preview-head{font-size:12.5px;font-weight:600;margin-bottom:8px}
+.dm-preview-row{display:flex;gap:8px;align-items:baseline;font-size:13px;margin-bottom:6px}
+.dm-preview-body{margin:0;white-space:pre-wrap;font:13px/1.6 ui-sans-serif,-apple-system,"PingFang SC",sans-serif;color:var(--dsw-alias-label-primary);max-height:220px;overflow:auto}
+.dm-attach-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.dm-attach{display:flex;gap:10px;align-items:center;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-2);font-size:13px}
+.dm-attach .dm-ellipsis{flex:1;min-width:0}
+.dm-attach-block{margin-top:10px}
+.dm-link{font:inherit;font-size:12px;background:none;border:none;cursor:pointer;color:var(--dsw-alias-label-secondary);text-decoration:underline}
+.dm-file{cursor:pointer;display:inline-flex;align-items:center}
 `,
       },
     },
