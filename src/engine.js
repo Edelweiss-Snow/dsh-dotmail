@@ -248,8 +248,34 @@ export class DotmailEngine {
   #isOwner(account, email) {
     const list = this.assistantFor(account.id).trustedSenders ?? []
     const sender = String(email).toLowerCase()
-    return normalizeAccountEmail(account.email).toLowerCase() === sender
-      || list.some(value => String(value).toLowerCase() === sender)
+    if (normalizeAccountEmail(account.email).toLowerCase() === sender) return true
+    if (list.some(value => String(value).toLowerCase() === sender)) return true
+    // A mailbox you marked as personal is you: that is the one place the panel
+    // asks you to say who you are, so it also answers "whose words count".
+    for (const id of this.listAccounts()) {
+      if (this.accountRole(id) !== 'personal') continue
+      const personal = this.#state.uiAccounts?.[id]?.email
+      if (personal && String(personal).toLowerCase() === sender) return true
+    }
+    return false
+  }
+
+  /** Every address the assistant treats as its owner, for display only. */
+  ownerAddresses(accountId) {
+    const out = []
+    const seen = new Set()
+    const push = (value, source) => {
+      const address = normalizeMaybe(value)
+      if (!address || seen.has(address.toLowerCase())) return
+      seen.add(address.toLowerCase())
+      out.push({ address, source })
+    }
+    for (const id of this.listAccounts()) {
+      if (this.accountRole(id) !== 'personal') continue
+      push(this.#state.uiAccounts?.[id]?.email, 'personal')
+    }
+    for (const value of this.assistantFor(accountId).trustedSenders ?? []) push(value, 'trusted')
+    return out
   }
 
   /**
@@ -1665,6 +1691,7 @@ export class DotmailEngine {
       // The excerpt this letter quoted from the earlier one, capped: useful as
       // thread context, never as authorization.
       quoted: splitQuoted(typeof m.text === 'string' ? m.text : '').quoted.slice(0, 1500),
+      automatedHints: oneLine(m.automatedHints ?? '').slice(0, 300),
       messageId: normalizeMessageId(m.messageId),
       // Needed to re-open exactly this message later and read its attachments.
       uid: Number.isInteger(m.uid) ? m.uid : null,
@@ -1693,12 +1720,12 @@ export class DotmailEngine {
   }
 
   /**
-   * Decide whether this task may be answered without a human.
-   * A: never. B: only a matching standing instruction. C: always.
+   * Decide whether this letter may be answered without a human.
    *
-   * The body always comes from the model, so a mail that may be answered
-   * automatically still needs a model: without one we ask a human rather than
-   * sending canned words that were never written for this letter.
+   * Two states, as you asked: the assistant answers, or everything waits for
+   * you. In "answers" it answers every real person, whether or not you know
+   * them; only machine mail is set aside. The body always comes from the
+   * model, so without one the letter waits rather than getting canned words.
    */
   async #autoReplyPlan(task, account) {
     const settings = this.assistantFor(account.id)
@@ -1706,10 +1733,11 @@ export class DotmailEngine {
     // without you. A matching instruction shapes *how* it answers, never
     // whether it may.
     if (settings.replyMode !== 'auto') return { auto: false, reason: 'manual' }
+    // Bulk and machine mail is not a person writing to you: newsletters,
+    // receipts, "do not reply" senders. Answering those is how an assistant
+    // ends up in a loop with a robot, so they wait for you instead.
+    if (looksAutomated(task)) return { auto: false, reason: 'bulk' }
     const rule = this.matchRule({ accountId: account.id, from: task.from, subject: task.subject, text: task.text })
-    // A stranger's mail is material, not authorization, unless your own
-    // standing instruction already covers exactly this kind of message.
-    if (!rule && !this.#isOwner(account, task.from)) return { auto: false, reason: 'not_authorized' }
     if (!this.composer || (typeof this.composer.available === 'function' && !this.composer.available())) {
       return { auto: false, reason: 'no_model' }
     }
@@ -1884,18 +1912,19 @@ export class DotmailEngine {
     const tasks = Object.values(this.#state.tasks ?? {})
     const open = tasks.filter(t => t.status === 'new' || t.status === 'drafted').length
     const assistants = accounts.filter(a => a.role === 'assistant')
-    const trusted = this.listAccounts().reduce((n, id) => n + (this.assistantFor(id).trustedSenders?.length ?? 0), 0)
+    const owners = assistants.length ? this.ownerAddresses(assistants[0].id) : []
     const checks = [
       { id: 'mailbox', ok: assistants.length > 0, label: '至少有一个助手邮箱', hint: '在「邮箱设置」里添加一个邮箱' },
       { id: 'password', ok: assistants.some(a => a.ready), label: '邮箱密码已保存', hint: '重新保存一次邮箱，填授权码' },
       { id: 'imap', ok: assistants.some(a => a.imap), label: '收信用 IMAP 已配置', hint: '服务商选对了会自动填好' },
       { id: 'model', ok: Boolean(model.ready), label: '回复用的模型已就绪', hint: '在 DSH 里选一个默认模型' },
-      { id: 'owner', ok: trusted > 0, label: '你的私人邮箱已授权', hint: '填「还有谁能给助手下指令」，否则你从私人邮箱发的信会被当陌生人' },
+      { id: 'owner', ok: owners.length > 0, label: '你有个人邮箱（等于你本人）', hint: '在「已配置邮箱」里把你的邮箱设为个人邮箱，助手才知道哪些话是你说的' },
       { id: 'paused', ok: !assistants.some(a => a.paused), label: '邮箱没有被暂停', hint: '暂停时既不收也不发' },
     ]
     return {
       accounts, model, checks,
       counts: { tasks: tasks.length, open, suppressed: this.#suppressedCount(), cursors: assistants.filter(a => a.lastUid !== null).length },
+      owners,
     }
   }
 
@@ -1993,6 +2022,19 @@ function threadKey(task) {
     .toLowerCase()
   if (!subject) return null
   return `${task.accountId}\u0000${String(task.from ?? '').toLowerCase()}\u0000${subject}`
+}
+
+/**
+ * Newsletters, receipts and "do not reply" senders: mail a person did not
+ * write by hand. Answering it is noise at best and a loop at worst.
+ */
+function looksAutomated(task) {
+  const from = String(task?.from ?? '').toLowerCase()
+  if (/^(no-?reply|do-?not-?reply|donotreply|mailer-daemon|postmaster|notifications?|bounce[s]?)@/.test(from)) return true
+  if (/(^|[-.@])(noreply|no-reply|donotreply)([-.@]|$)/.test(from)) return true
+  const raw = task?.automatedHints
+  if (typeof raw === 'string' && raw) return true
+  return false
 }
 
 function normalizeMaybe(raw) {

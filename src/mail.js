@@ -285,6 +285,13 @@ export class ImapInbox {
             text,
             date: parsed.date?.toISOString?.() ?? null,
             autoSubmitted: oneLine(parsed.headers?.get('auto-submitted') ?? ''),
+            // Newsletters and receipts advertise themselves; a reply to one is
+            // never what the owner meant.
+            automatedHints: oneLine([
+              parsed.headers?.get('list-unsubscribe'),
+              parsed.headers?.get('list-id'),
+              parsed.headers?.get('precedence'),
+            ].filter(Boolean).join(' ')).slice(0, 300),
             autoReply: oneLine(parsed.headers?.get('x-autoreply') ?? parsed.headers?.get('x-autorespond') ?? ''),
             authenticationResults: oneLine(parsed.headers?.get('authentication-results') ?? '').slice(0, 2000),
             size: entry.size,

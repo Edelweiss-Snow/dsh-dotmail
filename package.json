@@ -1,6 +1,6 @@
 {
   "name": "@edelweiss-snow/dsh-dotmail",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "description": "An authorized outbound-email assistant for DeepSeek Harness with a built-in Dotmail panel: personalised drafts, human-approved batches, paced SMTP delivery and reply handling.",
   "license": "MIT",
   "author": "Edelweiss-Snow",

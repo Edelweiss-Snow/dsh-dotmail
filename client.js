@@ -281,7 +281,12 @@ window.__ModuleLoader__.load({
       rulesTitle: '这类信怎么回（可选）',
       rulesHelp: '这里只决定「怎么回」，不决定「回不回」。回不回由上面那两档决定；这是遇到某类信时的处理原则，助手读信后自己组织语言，不是固定文案。',
       noRules: '还没有规则。下面填一条试试，例如「主题含询价 → 先回一句要点，再说我确认后答复」。',
-      settingsMap: '这一张卡管「回不回」和「谁的话算数」；下一张卡的规则管「这类信该怎么回」。',
+      settingsMap: '回信内容由助手读信后现写，没有固定模板；这里只决定「回不回」和「谁的话算数」。',
+      ownerWhoLabel: '你的邮箱（算你本人）',
+      ownerWhoHelp: '这些地址发来的信，助手当成你自己在交代事情。想把某个邮箱算成你，在下面「已配置邮箱」里点「设为个人邮箱」。',
+      ownerPersonal: '个人邮箱',
+      ownerNone: '还没有个人邮箱。在下面「已配置邮箱」里把你的邮箱设为「个人邮箱」，助手才知道哪些话是你说的。',
+      whyBulk: '这封像是机器发的（通知、账单、推广），不自动回',
       ruleBodyLabel: '处理原则（助手照这个思路自己写，不是固定话术）',
       ruleReplyHelp: '写「该怎么处理」，不要写「要回复的原文」。助手会读信后自己写。',
       anySender: '任何发件人',
@@ -501,7 +506,12 @@ window.__ModuleLoader__.load({
       rulesTitle: 'How to answer this kind of mail (optional)',
       rulesHelp: 'This decides "how to answer", never "whether to answer" - that is the two modes above. It is a principle for a kind of mail; the assistant still writes each reply itself.',
       noRules: 'No rules yet. Try one, e.g. "subject contains quote -> reply with the key point, then say you will confirm".',
-      settingsMap: 'This card decides whether it answers and whose words count; the next card decides how it answers a kind of mail.',
+      settingsMap: 'The reply is written by the model each time; nothing here is a template. These settings only decide whether it answers and whose words count.',
+      ownerWhoLabel: 'Your mailboxes (count as you)',
+      ownerWhoHelp: 'Mail from these addresses is treated as your own instruction. To add one, mark that mailbox as "personal" under Configured mailboxes below.',
+      ownerPersonal: 'personal',
+      ownerNone: 'No personal mailbox yet. Mark your own mailbox as "personal" below so the assistant knows your words from a stranger\'s.',
+      whyBulk: 'Looks like machine mail (notice, receipt, marketing), so it is not answered automatically',
       ruleBodyLabel: 'Principle (the assistant writes from it, it is not a template)',
       ruleReplyHelp: 'Describe how to handle it, not the text to send; the assistant writes each reply itself.',
       anySender: 'Any sender', anyContent: 'Any content',
@@ -606,7 +616,7 @@ window.__ModuleLoader__.load({
     }
     const reasonText = (t, reason) => ({
       manual: t('whyManual'),
-      not_authorized: t('whyNotAuthorized'),
+      bulk: t('whyBulk'),
       no_model: t('whyNoModel'),
       compose_failed: t('whyComposeFailed'),
       empty_reply: t('whyEmptyReply'),
@@ -1682,42 +1692,20 @@ window.__ModuleLoader__.load({
         disclosure: current?.disclosure !== false,
         draftFirst: current?.draftFirst === true,
         memory: current?.memory !== false,
-        trustedSenders: (current?.trustedSenders ?? []).join('\n'),
       })
       const [form, setForm] = useState(initial)
       useEffect(() => { setForm(initial()) }, [accountId])
-      const [rule, setRule] = useState({ from: '', subjectContains: '', bodyContains: '', replyBody: '' })
       const [busy, setBusy] = useState('')
       const [error, setError] = useState('')
       const [notice, setNotice] = useState('')
       const set = patch => setForm(prev => ({ ...prev, ...patch }))
-      // Instructions belong to one assistant; global ones (no accountId) still
-      // apply everywhere so an existing install keeps working.
-      const rules = (state?.rules ?? []).filter(r => !r.accountId || r.accountId === accountId)
 
       const saveSettings = async () => {
         setBusy('save'); setError(''); setNotice('')
         try {
-          await api.saveSettings({
-            ...form,
-            trustedSenders: String(form.trustedSenders ?? '').split(/[\s,;]+/).map(x => x.trim()).filter(Boolean),
-            accountId,
-          })
+          await api.saveSettings({ ...form, accountId })
           setNotice(t('saved')); onChanged?.()
         } catch (e) { setError(e.message) } finally { setBusy('') }
-      }
-      const addRule = async () => {
-        setBusy('rule'); setError(''); setNotice('')
-        try {
-          await api.saveRule({ ...rule, accountId })
-          setRule({ from: '', subjectContains: '', bodyContains: '', replyBody: '' })
-          setNotice(t('ruleSaved')); onChanged?.()
-        } catch (e) { setError(e.message) } finally { setBusy('') }
-      }
-      const removeRule = async (id) => {
-        setBusy('rule')
-        try { await api.deleteRule({ ruleId: id }); onChanged?.() }
-        catch (e) { setError(e.message) } finally { setBusy('') }
       }
 
       const MODES = [
@@ -1761,8 +1749,12 @@ window.__ModuleLoader__.load({
           h('label', { className: 'dm-inline' },
             h('input', { type: 'checkbox', checked: form.memory, onChange: e => set({ memory: e.target.checked }) }),
             h('span', null, t('memoryLabel'))),
-          h(Field, { label: t('trustedLabel'), help: t('trustedHelp') },
-            h('textarea', { rows: 2, value: form.trustedSenders, placeholder: t('trustedPh'), onChange: e => set({ trustedSenders: e.target.value }) })),
+          h(Field, { label: t('ownerWhoLabel'), help: t('ownerWhoHelp') },
+            (state?.doctor?.owners ?? []).length
+              ? h('div', { className: 'dm-owners' }, (state.doctor.owners).map(o =>
+                h('span', { className: 'dm-chip', key: o.address },
+                  o.source === 'personal' ? `${o.address} · ${t('ownerPersonal')}` : o.address)))
+              : h('div', { className: 'dm-note dm-note-warn' }, t('ownerNone'))),
           h(Field, { label: t('selfIntroLabel'), help: t('selfIntroHelp') },
             h('input', { value: form.selfIntro, onChange: e => set({ selfIntro: e.target.value }), placeholder: t('selfIntroPh') })),
           h('div', { className: 'dm-grid2' },
@@ -1772,25 +1764,7 @@ window.__ModuleLoader__.load({
               h('input', { value: form.name, onChange: e => set({ name: e.target.value }), placeholder: 'Dot' }))),
           h('div', { className: 'dm-row' },
             h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: saveSettings }, busy === 'save' ? t('saving') : t('saveSettings')))),
-        h(Card, { title: t('rulesTitle') },
-          h('p', { className: 'dm-help' }, t('rulesHelp')),
-          rules.length === 0
-            ? h('div', { className: 'dm-empty' }, t('noRules'))
-            : h('div', { className: 'dm-rules' }, rules.map(r => h('div', { className: 'dm-rule', key: r.id },
-              h('div', { className: 'dm-rule-main' },
-                h('strong', null, r.from || t('anySender')),
-                h('span', { className: 'dm-muted' },
-                  [r.subjectContains ? `主题含「${r.subjectContains}」` : '', r.bodyContains ? `正文含「${r.bodyContains}」` : ''].filter(Boolean).join(' · ') || t('anyContent')),
-                h('span', { className: 'dm-rule-body' }, r.replyBody)),
-              h(Button, { kind: 'ghost', onClick: () => removeRule(r.id) }, t('delete'))))),
-          h('div', { className: 'dm-rule-form' },
-            h('div', { className: 'dm-grid2' },
-              h(Field, { label: t('ruleFrom') }, h('input', { value: rule.from, onChange: e => setRule(p => ({ ...p, from: e.target.value })), placeholder: 'alice@example.com' })),
-              h(Field, { label: t('ruleSubject') }, h('input', { value: rule.subjectContains, onChange: e => setRule(p => ({ ...p, subjectContains: e.target.value })) }))),
-            h(Field, { label: t('ruleBody') }, h('input', { value: rule.bodyContains, onChange: e => setRule(p => ({ ...p, bodyContains: e.target.value })) })),
-            h(Field, { label: t('ruleBodyLabel'), help: t('ruleReplyHelp') }, h('textarea', { rows: 3, value: rule.replyBody, onChange: e => setRule(p => ({ ...p, replyBody: e.target.value })) })),
-            h('div', { className: 'dm-row' },
-              h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: addRule }, busy === 'rule' ? t('saving') : t('addRule'))))))
+        )
     }
 
     function DotmailPage(props) {
@@ -2022,6 +1996,7 @@ window.__ModuleLoader__.load({
 .dm-account-main{display:flex;flex-direction:column;gap:3px;min-width:0}
 .dm-chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .dm-chip{background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;padding:3px 10px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dm-owners{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0}
 .dm-checks{display:flex;flex-direction:column;gap:6px;margin:10px 0}
 .dm-check{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
 .dm-check strong{font-size:13px}

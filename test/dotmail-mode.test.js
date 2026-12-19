@@ -226,20 +226,32 @@ test('a personal mailbox is never polled, and the role can be switched back', as
   await assert.rejects(m.engine.setAccountRole('ghost', 'assistant'), (e) => e.code === 'ACCOUNT_UNAVAILABLE')
 })
 
-test('a stranger is not an instruction: no automatic reply without your own instruction', async () => {
-  const composer = fakeComposer()
+test('"the assistant answers" answers a stranger too, because that is what the mode says', async () => {
+  const composer = fakeComposer({ body: '收到，我会转告主人。' })
   const m = makeEngine({ composer })
-  await m.engine.updateSettings({ replyMode: 'auto' })   // owner-only by default
+  await m.engine.updateSettings({ replyMode: 'auto' })
   const out = await withInbound(m, incoming({ uid: 41, from: [{ address: 'stranger@example.test' }] }))
 
-  assert.equal(m.smtp.sent.length, 0)
-  assert.equal(out.awaitingApproval[0].reason, 'not_authorized')
-  assert.equal(composer.calls.length, 0, 'the model is not asked to answer a stranger')
+  assert.equal(out.autoReplied.length, 1, JSON.stringify(out))
+  assert.deepEqual(m.smtp.sent[0].to, ['stranger@example.test'], 'only the person who wrote, nobody else')
+  assert.equal(composer.calls.length, 1)
+})
 
-  // Your own instruction for exactly this kind of mail is the authorization.
-  await m.engine.saveRule({ accountId: 'test', from: 'stranger@example.test', replyBody: '客气回一句，并说会转告主人。' })
-  const again = await withInbound(m, incoming({ uid: 42, from: [{ address: 'stranger@example.test' }] }))
-  assert.equal(again.autoReplied.length, 1)
+test('machine mail waits for you even when the assistant answers everything else', async () => {
+  const composer = fakeComposer()
+  const m = makeEngine({ composer })
+  await m.engine.updateSettings({ replyMode: 'auto' })
+
+  const news = await withInbound(m, incoming({
+    uid: 43, from: [{ address: 'news@shop.example.test' }],
+    subject: '本周特惠', text: '点此查看', automatedHints: 'newsletter',
+  }))
+  assert.equal(m.smtp.sent.length, 0)
+  assert.equal(news.awaitingApproval[0].reason, 'bulk')
+
+  const robot = await withInbound(m, incoming({ uid: 44, from: [{ address: 'no-reply@bank.example.test' }], subject: '回单' }))
+  assert.equal(m.smtp.sent.length, 0, 'a do-not-reply sender is not answered')
+  assert.equal(robot.awaitingApproval[0].reason, 'bulk')
 })
 
 test('recent emails list both directions, and deleting a record removes only the record', async () => {

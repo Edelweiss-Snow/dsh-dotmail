@@ -32,13 +32,16 @@ test('"wait for me" says so instead of leaving the letter unexplained', async ()
   assert.equal(task.replyBody, null)
 })
 
-test('a stranger is explained as material, not as a failure', async () => {
+test('machine mail is explained as machine mail, not as a failure', async () => {
   const m = makeEngine({ composer: fakeComposer() })
   await m.engine.updateSettings({ replyMode: 'auto' })
-  await withInbound(m, incoming({ uid: 92, from: [{ address: 'stranger@example.test', name: '' }] }))
+  await withInbound(m, incoming({
+    uid: 92, from: [{ address: 'news@shop.example.test', name: '' }],
+    subject: '本周特惠', automatedHints: 'newsletter',
+  }))
 
   const task = await detail(m)
-  assert.equal(task.waitingReason, 'not_authorized')
+  assert.equal(task.waitingReason, 'bulk')
   assert.equal(task.lastError, null)
 })
 
