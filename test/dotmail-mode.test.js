@@ -269,3 +269,11 @@ test('draft-first writes the reply but keeps it in the inbox for a human to send
   assert.equal(full.draft, '草稿内容，等你确认。')
   assert.equal(full.status, 'drafted')
 })
+
+test('the panel can tell when the inbox was last checked', async () => {
+  const m = makeEngine()
+  assert.equal(m.engine.inboxCheckedAt('test'), null)
+  await m.engine.syncInbox({ accountId: 'test' })
+  const at = m.engine.inboxCheckedAt('test')
+  assert.match(at, /^\d{4}-\d{2}-\d{2}T/)
+})

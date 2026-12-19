@@ -1098,6 +1098,8 @@ export class DotmailEngine {
         if (!res.messages.length || res.lastUid > (this.#state.cursors[id]?.lastUid ?? 0)) {
           this.#state.cursors[id] = { uidValidity, lastUid: Math.max(res.lastUid, this.#state.cursors[id]?.lastUid ?? 0) }
         }
+        this.#state.inboxCheckedAt ??= {}
+        this.#state.inboxCheckedAt[id] = new Date(this.clock()).toISOString()
         this.#commit(); results.push(out)
       }
       this.#commit()
@@ -1581,6 +1583,14 @@ export class DotmailEngine {
       this.#commit()
       return { id: taskId, draftOnly }
     })
+  }
+
+  /** When the inbox was last checked, per mailbox, so the panel can say so. */
+  inboxCheckedAt(accountId) {
+    const map = this.#state.inboxCheckedAt ?? {}
+    if (accountId) return map[accountId] ?? null
+    const values = Object.values(map).sort()
+    return values.length ? values[values.length - 1] : null
   }
 
   listSuppressed({ accountId } = {}) {

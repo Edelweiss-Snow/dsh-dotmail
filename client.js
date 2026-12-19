@@ -15,7 +15,8 @@ window.__ModuleLoader__.load({
       subtitle: '先看稿、再勾选、才发信。可逐封批准，也可显式批量批准。',
       loading: '正在读取…',
       refresh: '刷新',
-      syncInbox: '收取新回复',
+      syncInbox: '立刻检查',
+      lastCheck: '上次检查',
       tabOverview: '概览',
       tabCompose: '写新邮件',
       tabInbox: '收件箱',
@@ -262,7 +263,8 @@ window.__ModuleLoader__.load({
     }
     const en = {
       panel: 'Dotmail', title: 'Dotmail', subtitle: 'Review the exact drafts, tick to confirm, then send.',
-      loading: 'Loading…', refresh: 'Refresh', syncInbox: 'Fetch new replies',
+      loading: 'Loading…', refresh: 'Refresh', syncInbox: 'Check now',
+      lastCheck: 'Last checked',
       tabOverview: 'Overview', tabCompose: 'Compose', tabInbox: 'Inbox', tabRecent: 'Recent', tabAccounts: 'Mailbox',
       draftFirstLabel: 'Draft new mail first, never send it directly',
       trustedLabel: 'More people who may instruct the assistant',
@@ -1611,6 +1613,9 @@ window.__ModuleLoader__.load({
             h('h1', { className: 'dm-h1' }, t('title')),
             h('p', { className: 'dm-sub' }, t('subtitle'))),
           h('div', { className: 'dm-row' },
+            state?.inboxCheckedAt
+              ? h('span', { className: 'dm-help' }, `${t('lastCheck')} ${fmtTime(state.inboxCheckedAt)}`)
+              : null,
             h(Button, { onClick: refresh, disabled: busy === 'load' }, t('refresh')),
             h(Button, { onClick: sync, disabled: busy === 'sync' }, busy === 'sync' ? t('loading') : t('syncInbox')))),
         h('nav', { className: 'dm-tabs' }, tabs.map(([id, label]) =>

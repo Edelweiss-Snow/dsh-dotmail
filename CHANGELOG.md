@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.6 — 2026-12-19
+
+The mailbox feels less like a button you must press.
+
+- **Inbox polling is every minute** instead of every five, and the panel shows 「上次检查 12:34」 so the automatic check is visible instead of invisible. The button is renamed 「立刻检查」; it is a shortcut, not the mechanism.
+- New `inboxCheckedAt` in the panel state, recorded per mailbox after each successful pass.
+- Tests: 71 pass.
+
 ## 0.3.5 — 2026-12-19
 
 Four Dotmail behaviours that were missing from the panel.

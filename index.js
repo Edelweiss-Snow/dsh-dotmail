@@ -231,12 +231,12 @@ export function apply(ctx, config) {
     kind: 'prefix', path: '/api/dotmail', auth: 'required',
     handler: createDotmailHttpHandler({ engine, configuredAccountIds: accounts.map(a => a.id) }),
   }), 'dsh-dotmail: authenticated HTTP API')
-  // Dotmail checks the mailbox itself. A slow poll is enough for a mail
-  // assistant: the first pass only sets the IMAP cursor, later passes turn new
+  // Dotmail is push-based; we poll every minute, which is close enough for a
+  // personal mailbox and costs one short IMAP session. The first pass the first pass only sets the IMAP cursor, later passes turn new
   // messages into tasks and let the permission mode decide whether the reply
   // the model wrote may go out without a human. The loop never overlaps and is
   // cleared when the plugin unloads.
-  const POLL_INTERVAL_MS = 5 * 60_000
+  const POLL_INTERVAL_MS = 60_000
   ctx.effect(() => {
     let running = false
     let stopped = false
