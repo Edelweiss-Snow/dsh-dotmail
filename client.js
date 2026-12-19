@@ -234,6 +234,17 @@ window.__ModuleLoader__.load({
       handoffDirectWhy: '这封是直接发给助手的：回信只发给你。',
       handoffMaterialWhy: '这封来自其他人：回信只发回给发件人本人，不会扩散。',
       replyGoesTo: '回信会发给',
+      whyWaiting: '还没回，因为：',
+      repliedWith: '助手已经这样回复了：',
+      whyManual: '你的设置是「全部等我确认」，所以要你点发送',
+      whyNotAuthorized: '发件人不在「能下指令」名单里，这封信只当素材',
+      whyNoModel: '没有可用的模型，写不了回信',
+      whyComposeFailed: '模型写回信时出错了，这封信留给你处理',
+      whyEmptyReply: '模型回了空内容，没有发出去',
+      whyDraftOnly: '按设置只写了草稿，没有发送',
+      whyDailyLimit: '今天的自动回信数量到上限了',
+      whySendFailed: '发信时服务器没有接受',
+      whySuppressed: '这个地址已退订或被阻止',
       readAttachment: '读取内容',
       readAttachmentHelp: '从邮箱取回这个附件并抽出文字。文件不会被保存。',
       attachmentEmpty: '没有可读的文字',
@@ -443,6 +454,17 @@ window.__ModuleLoader__.load({
       handoffDirectWhy: 'This was sent to the assistant directly: the answer goes to you only.',
       handoffMaterialWhy: 'This came from someone else: the answer goes back to the sender alone.',
       replyGoesTo: 'The answer goes to',
+      whyWaiting: 'Not answered yet:',
+      repliedWith: 'The assistant already sent this:',
+      whyManual: 'Your setting is "wait for me", so it needs your click',
+      whyNotAuthorized: 'The sender is not allowed to give instructions, so this is only material',
+      whyNoModel: 'No model is available to write a reply',
+      whyComposeFailed: 'The model failed while writing; this one is yours to handle',
+      whyEmptyReply: 'The model returned nothing, so nothing was sent',
+      whyDraftOnly: 'Set to draft only, so nothing was sent',
+      whyDailyLimit: 'The daily automatic-reply limit is reached',
+      whySendFailed: 'The mail server did not accept it',
+      whySuppressed: 'This address opted out or is blocked',
       readAttachment: 'read',
       readAttachmentHelp: 'Fetch this attachment from the mailbox and extract its text. The file is not stored.',
       attachmentEmpty: 'Nothing readable found',
@@ -576,6 +598,18 @@ window.__ModuleLoader__.load({
         h('span', null, error),
         onClose ? h('button', { type: 'button', className: 'dm-note-x', onClick: onClose, 'aria-label': 'close' }, '×') : null)
     }
+    const reasonText = (t, reason) => ({
+      manual: t('whyManual'),
+      not_authorized: t('whyNotAuthorized'),
+      no_model: t('whyNoModel'),
+      compose_failed: t('whyComposeFailed'),
+      empty_reply: t('whyEmptyReply'),
+      draft_only: t('whyDraftOnly'),
+      auto_daily_limit: t('whyDailyLimit'),
+      send_failed: t('whySendFailed'),
+      suppressed: t('whySuppressed'),
+    })[reason] ?? null
+
     const statusText = (t, status) => ({
       draft: t('pending'), approved: t('approved'), sent: t('sent'), failed: t('failed'),
       uncertain: t('uncertain'), cancelled: t('cancel'), retryable: t('pending'), sending: t('approved'),
@@ -1576,6 +1610,19 @@ window.__ModuleLoader__.load({
                       : h('p', null, read.note || t('attachmentEmpty')),
                     read.truncated ? h('p', { className: 'dm-help' }, t('attachmentTruncated')) : null)
                 }))
+                : null,
+              detail.status !== 'replied' && detail.waitingReason
+                ? h('div', { className: `dm-note ${detail.lastError ? 'dm-note-bad' : 'dm-note-warn'}` },
+                  h('strong', null, t('whyWaiting')),
+                  h('span', null, reasonText(t, detail.waitingReason) || detail.waitingReason),
+                  detail.lastError
+                    ? h('span', { className: 'dm-muted' }, ` · ${detail.lastError.code}`)
+                    : null)
+                : null,
+              detail.replyBody
+                ? h('div', { className: 'dm-note dm-note-good' },
+                  h('div', null, t('repliedWith')),
+                  h('pre', { className: 'dm-inbox-draft' }, detail.replyBody))
                 : null,
               h('div', { className: 'dm-note dm-note-warn' }, t('untrusted')),
               h('pre', { className: 'dm-inbox-body' }, detail.text || '(空)'),

@@ -1453,6 +1453,7 @@ export class DotmailEngine {
         status: t.status, ruleId: t.ruleId ?? null, attachments: t.attachments ?? [],
         handoff: t.handoff ?? 'direct',
         replyTo: t.replyTo ?? [t.from],
+        waitingReason: t.waitingReason ?? null,
         untrustedContent: true,
       }))
   }
@@ -1467,6 +1468,9 @@ export class DotmailEngine {
       ruleId: task.ruleId ?? null, attachments: task.attachments ?? [],
       handoff: task.handoff ?? 'direct',
       to: task.to ?? [], cc: task.cc ?? [],
+      waitingReason: task.waitingReason ?? null,
+      lastError: task.lastError ?? null,
+      replyBody: task.replyBody ?? null,
       draftOnly: Boolean(task.draftOnly), draft: task.draft ?? null,
       ...truncate(task.text, max), untrustedContent: true,
     }
@@ -1745,6 +1749,10 @@ export class DotmailEngine {
         continue
       }
       const plan = await this.#autoReplyPlan(task, account)
+      // Remember why nothing left on its own: a letter that just sits there
+      // with no explanation is the most common "is this thing working?".
+      task.waitingReason = plan.auto ? null : plan.reason
+      if (plan.reason === 'compose_failed') task.lastError = { code: plan.code ?? 'COMPOSE_FAILED', at: new Date(this.clock()).toISOString() }
       if (!plan.auto) {
         if (plan.reason === 'draft_only') {
           task.draft = plan.draft
@@ -1758,6 +1766,7 @@ export class DotmailEngine {
         continue
       }
       if (this.#state.counters[dayKey] >= settings.autoReplyDaily) {
+        task.waitingReason = 'auto_daily_limit'
         out.autoSkipped.push({ id: task.id, reason: 'auto_daily_limit' })
         continue
       }
@@ -1765,10 +1774,14 @@ export class DotmailEngine {
         const sent = await this.#replyToTaskLocked({ taskId: task.id, body: plan.body, subject: plan.subject ?? undefined })
         this.#state.counters[dayKey] += 1
         task.ruleId = plan.rule?.id ?? null
+        task.waitingReason = null
+        task.lastError = null
         out.autoReplied.push({ id: task.id, to: sent.to, cc: sent.cc ?? [], handoff: sent.handoff, messageId: sent.messageId })
       } catch (error) {
         // An automatic reply that fails must never invent another attempt.
         task.status = 'new'
+        task.waitingReason = 'send_failed'
+        task.lastError = { code: String(error?.code ?? 'ERROR'), at: new Date(this.clock()).toISOString() }
         this.#audit('task_auto_reply_failed', { taskId: task.id, code: String(error?.code ?? 'ERROR') })
         out.autoSkipped.push({ id: task.id, reason: String(error?.code ?? 'ERROR') })
       }
