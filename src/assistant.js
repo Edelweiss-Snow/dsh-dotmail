@@ -102,7 +102,12 @@ export function createComposer({ llm, selection, logger } = {}) {
           provider: choice.provider,
           model: choice.model,
           system: buildSystemPrompt({ settings, account }),
-          messages: [{ role: 'user', content: buildUserPrompt({ task, rule }) }],
+          // DSH messages carry `content` as a block array; a bare string is
+          // rejected inside the adapter ("message.content.some is not a function").
+          messages: [{
+            role: 'user',
+            content: [{ type: 'text', text: buildUserPrompt({ task, rule }) }],
+          }],
           maxTokens: 1200,
           signal: controller.signal,
         })
