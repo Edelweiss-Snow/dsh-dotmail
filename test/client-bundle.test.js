@@ -281,11 +281,20 @@ test('compose defaults to per-message approval so a new send never starts in bat
     root.render(React.createElement(Compose, { api, t: key => key, state, onCreated: () => {} }))
   })
 
-  const radios = [...document.querySelectorAll('input[type=radio]')]
-  assert.equal(radios.length, 2)
-  assert.equal(radios[0].checked, true, 'first radio is the default')
-  assert.match(radios[0].parentElement.textContent, /逐封|modePerMessage/, 'the default is per-message approval')
-  assert.equal(radios[1].checked, false, 'batch is opt-in only')
+  // Approval mode is a segmented control; the safer option is selected by default.
+  const segments = [...document.querySelectorAll('.dm-seg-item')]
+  assert.equal(segments.length, 2)
+  assert.equal(segments[0].className.includes('is-on'), true, 'per-message is the default segment')
+  assert.match(segments[0].textContent, /逐封|modePerMessage/)
+  assert.equal(segments[1].className.includes('is-on'), false, 'batch is opt-in only')
+  await act(async () => {
+    segments[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.equal(segments[1].className.includes('is-on'), true, 'clicking batch selects it')
+  await act(async () => {
+    segments[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.equal(created.length, 0, 'switching approval mode created nothing')
 
   const setValue = async (element, value) => {
     await act(async () => {

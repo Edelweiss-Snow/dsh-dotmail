@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.8 — 2026-12-19
+
+- Iterated against the running app through desktop control instead of guessing. Rendering the panel in place showed the compose card was painted with a translucent surface, so the desktop wallpaper showed through and it read as a draft; it now uses the same opaque layer as the overview cards.
+- The primary action moved to a header row ("写邮件" + 生成个性化草稿 at the right, where a mail client puts 发送), so it is visible without scrolling to the bottom of the form.
+- Recipients sit inline on one line — chips, caret and a small ＋ — with no surrounding box, matching QQ Mail's composer.
+- Approval mode is a segmented control (逐封确认 / 批量确认) with a one-line explanation instead of bare radio buttons; per-message stays the default.
+- Body shows a quiet "输入正文" hint; the optional reminder disclosure lost its grey bar and reads as a plain text row.
+
 ## 0.2.7 — 2026-12-19
 
 - **Compose now uses the same shape as a real mail client,** after rendering it headlessly and comparing with QQ Mail. Sender / recipients / subject are flat text rows separated by hairlines instead of boxed form fields; the body sits in one bordered editor with a small toolbar (insert variables, attach file, preview) instead of loose controls scattered around.

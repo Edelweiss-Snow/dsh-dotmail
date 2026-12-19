@@ -126,7 +126,7 @@ window.__ModuleLoader__.load({
       portHint: '换端口会自动切换加密方式：465/993 直接加密，587/143 用 STARTTLS。',
       campaignNameHelp: '只有你看得到的备注，可留空',
       campaignNamePh: '例如：12 月餐厅预约',
-      subjectPh: '填这封邮件的主题',
+      subjectPh: '填写主题',
       bodyPh: '在这里写正文。想放对方名字，就点下面的「插入名字」。',
       bodyHelpNew: '写在双花括号里的内容会换成每个人的信息；不用也可以，纯文本照样发。',
       insertVar: '插入：',
@@ -156,9 +156,9 @@ window.__ModuleLoader__.load({
 
       toLabel: '收件人',
       toPlaceholder: '每行一位，例：alice@example.com, Alice',
-      bodyPlaceholder: '',
+      bodyPlaceholder: '输入正文',
       fromLabel: '发件人',
-      toPlaceholder: '输入邮箱后按回车，或用下面「批量粘贴」',
+      toPlaceholder: '输入邮箱地址',
       addRecipient: '添加',
       needRecipient: '请先添加至少一位收件人',
       needSubject: '请填写主题',
@@ -171,6 +171,11 @@ window.__ModuleLoader__.load({
       addToList: '添加这些收件人',
       recipientCount: '位收件人',
       attachHint: '可选，最多 5 个文件',
+      composeHead: '写邮件',
+      modePerMessageShort: '逐封确认',
+      modeBatchShort: '批量确认',
+      modePerMessageHint: '每封单独批准',
+      modeBatchHint: '一次批准最多 4 封',
       moreOptions: '可选：没回复时提醒一次',
       attachApprovedNote: '以下附件会一起发出；批准即锁定这些文件当前的内容。',
     }
@@ -253,9 +258,9 @@ window.__ModuleLoader__.load({
 
       toLabel: 'To',
       toPlaceholder: 'One per line, e.g. alice@example.com, Alice',
-      bodyPlaceholder: '',
+      bodyPlaceholder: 'Write here',
       fromLabel: 'From',
-      toPlaceholder: 'Type an address and press Enter, or use bulk paste below',
+      toPlaceholder: 'Email address',
       addRecipient: 'Add',
       needRecipient: 'Add at least one recipient',
       needSubject: 'Add a subject',
@@ -268,6 +273,11 @@ window.__ModuleLoader__.load({
       addToList: 'Add these recipients',
       recipientCount: 'recipients',
       attachHint: 'Optional, up to 5 files',
+      composeHead: 'New message',
+      modePerMessageShort: 'One by one',
+      modeBatchShort: 'Batch',
+      modePerMessageHint: 'approve each message',
+      modeBatchHint: 'up to 4 per approval',
       moreOptions: 'Optional: one reminder if no reply',
       attachApprovedNote: 'These files are sent along; approving locks their current contents.',
     }
@@ -959,6 +969,10 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { className: 'dm-mail' },
+        h('div', { className: 'dm-mail-head' },
+          h('span', { className: 'dm-mail-title' }, t('composeHead')),
+          h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: submit },
+            busy === 'create' ? t('creating') : t('createDrafts'))),
         h(ErrorNote, { error }),
 
         h('div', { className: 'dm-env' },
@@ -1044,13 +1058,18 @@ window.__ModuleLoader__.load({
           : null,
 
         h('div', { className: 'dm-compose-foot' },
-          h('div', { className: 'dm-inline' },
-            h('label', { className: 'dm-inline' },
-              h('input', { type: 'radio', checked: form.approvalMode === 'per_message', onChange: () => set({ approvalMode: 'per_message' }) }),
-              h('span', null, t('modePerMessage'))),
-            h('label', { className: 'dm-inline' },
-              h('input', { type: 'radio', checked: form.approvalMode === 'batch', onChange: () => set({ approvalMode: 'batch' }) }),
-              h('span', null, t('modeBatch')))),
+          h('div', { className: 'dm-mode-row' },
+            h('span', { className: 'dm-mode-label' }, t('approvalModeTitle')),
+            h('div', { className: 'dm-seg' },
+              h('button', {
+                type: 'button', className: `dm-seg-item${form.approvalMode === 'per_message' ? ' is-on' : ''}`,
+                onClick: () => set({ approvalMode: 'per_message' }),
+              }, t('modePerMessageShort')),
+              h('button', {
+                type: 'button', className: `dm-seg-item${form.approvalMode === 'batch' ? ' is-on' : ''}`,
+                onClick: () => set({ approvalMode: 'batch' }),
+              }, t('modeBatchShort'))),
+            h('span', { className: 'dm-mode-help' }, form.approvalMode === 'per_message' ? t('modePerMessageHint') : t('modeBatchHint'))),
           h('details', { className: 'dm-advanced' },
             h('summary', null, t('moreOptions')),
             h('p', { className: 'dm-help' }, t('followUpHelp')),
@@ -1058,9 +1077,7 @@ window.__ModuleLoader__.load({
               h(Field, { label: t('followUpHours') }, h('input', { type: 'number', min: 1, max: 720, value: form.followUpHours, onChange: e => set({ followUpHours: e.target.value }), placeholder: '24' })),
               h(Field, { label: t('followUpSubject') }, h('input', { value: form.followUpSubject, onChange: e => set({ followUpSubject: e.target.value }) })),
               h(Field, { label: t('followUpBody') }, h('input', { value: form.followUpBody, onChange: e => set({ followUpBody: e.target.value }) })))),
-          h('div', { className: 'dm-row dm-row-end' },
-            h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: submit },
-              busy === 'create' ? t('creating') : t('createDrafts')))))
+          ))
     }
 
     function Inbox({ api, t, state, onError, onReplyDrafted }) {
@@ -1330,7 +1347,9 @@ window.__ModuleLoader__.load({
 .dm-advanced>summary::-webkit-details-marker{display:none}
 .dm-advanced>summary::before{content:'▸ ';color:var(--dsw-alias-label-caption)}
 .dm-advanced[open]>summary::before{content:'▾ '}
-.dm-page .dm-mail{background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:14px;padding:2px 18px 16px}
+.dm-page .dm-mail-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0 10px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dm-page .dm-mail-title{font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.dm-page .dm-mail{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:14px;padding:2px 18px 16px;max-width:980px;margin-inline:auto}
 .dm-page .dm-env{display:flex;flex-direction:column}
 .dm-page .dm-env-row{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--dsw-alias-border-l1);padding:11px 0;margin:0}
 .dm-page .dm-env-top{align-items:flex-start}
@@ -1354,6 +1373,15 @@ window.__ModuleLoader__.load({
 .dm-page .dm-preview-wrap .dm-preview{margin-top:10px}
 .dm-page .dm-compose-foot{display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--dsw-alias-border-l1);margin-top:18px;padding-top:16px}
 .dm-page .dm-row-end{justify-content:flex-end}
+.dm-page .dm-mode-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dm-page .dm-mode-label{font-size:12.5px;color:var(--dsw-alias-label-secondary)}
+.dm-page .dm-seg{display:inline-flex;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;overflow:hidden}
+.dm-page .dm-seg-item{font:inherit;font-size:12.5px;border:none;background:transparent;color:var(--dsw-alias-label-secondary);padding:5px 12px;cursor:pointer}
+.dm-page .dm-seg-item:hover{color:var(--dsw-alias-label-primary)}
+.dm-page .dm-seg-item.is-on{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base)}
+.dm-page .dm-mode-help{font-size:12px;color:var(--dsw-alias-label-caption)}
+.dm-page .dm-compose-foot .dm-advanced{border:none;background:transparent;padding:0;margin:4px 0 0}
+.dm-page .dm-compose-foot .dm-advanced>summary{font-size:12.5px;color:var(--dsw-alias-label-secondary);padding:4px 0}
 .dm-page .dm-to-box{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:2px 0}
 .dm-page .dm-to-chip{display:inline-flex;align-items:center;gap:5px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;padding:3px 6px 3px 10px;font-size:12.5px;color:var(--dsw-alias-label-primary);max-width:100%}
 .dm-page .dm-to-chip .dm-chip-x{font-size:14px;padding:0 2px}
@@ -1370,8 +1398,8 @@ window.__ModuleLoader__.load({
 .dm-page .dm-varlink:hover{color:var(--dsw-alias-label-primary)}
 .dm-page .dm-vars-sep{color:var(--dsw-alias-label-caption)}
 .dm-page .dm-to-wrap{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
-.dm-page .dm-to-box{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;padding:5px 8px;background:var(--dsw-alias-bg-base);min-height:38px;transition:border-color .15s}
-.dm-page .dm-to-box:focus-within{border-color:var(--dsw-alias-label-caption)}
+.dm-page .dm-to-box{display:flex;flex-wrap:wrap;gap:6px;align-items:center;border:none;background:transparent;padding:0;min-height:30px}
+.dm-page .dm-to-box:focus-within{border:none}
 .dm-page .dm-to-add{border:none;background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base);font:inherit;font-size:12px;border-radius:6px;padding:4px 10px;cursor:pointer}
 .dm-page .dm-to-meta{display:flex;gap:10px;align-items:center;font-size:12px;padding:0 2px}
 .dm-page .dm-env input.dm-env-input,.dm-page .dm-env select.dm-env-input{background:transparent;border:none;box-shadow:none;border-radius:0;padding:2px 0;font-size:13.5px}
@@ -1380,7 +1408,7 @@ window.__ModuleLoader__.load({
 .dm-page .dm-to-box input.dm-to-input:focus-visible{outline:none;box-shadow:none}
 .dm-page .dm-to-plus{border:none;background:transparent;color:var(--dsw-alias-label-secondary);font-size:15px;line-height:1;cursor:pointer;padding:2px 4px;border-radius:6px}
 .dm-page .dm-to-plus:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2)}
-.dm-page .dm-editor{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;margin-top:12px;background:var(--dsw-alias-bg-base);overflow:hidden}
+.dm-page .dm-editor{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;margin-top:12px;background:var(--dsw-alias-bg-layer-1);overflow:hidden}
 .dm-page .dm-editor-bar{display:flex;align-items:center;gap:2px;padding:5px 6px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);flex-wrap:wrap}
 .dm-page .dm-editor-bar .dm-muted{font-size:12px;margin-right:4px}
 .dm-page .dm-tool{font:inherit;font-size:12px;border:none;background:transparent;color:var(--dsw-alias-label-secondary);padding:4px 8px;border-radius:6px;cursor:pointer;white-space:nowrap}
