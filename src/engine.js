@@ -992,6 +992,8 @@ export class DotmailEngine {
         }
         const uidValidity = String(res.uidValidity)
         if (res.baseline) {
+          this.#state.inboxCheckedAt ??= {}
+          this.#state.inboxCheckedAt[id] = new Date(this.clock()).toISOString()
           this.#state.cursors[id] = { uidValidity, lastUid: res.lastUid }
           if (before && before.uidValidity !== uidValidity) this.#audit('imap_cursor_rebaselined', { accountId: id })
           this.#commit()
