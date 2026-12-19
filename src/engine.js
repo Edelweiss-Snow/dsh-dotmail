@@ -1051,6 +1051,15 @@ export class DotmailEngine {
             out.tasks.push({ id: task.id, from: task.from, subject: task.subject })
             processKey(); continue
           }
+          // A reply from the owner (or a trusted sender) is an instruction, not
+          // an outreach reply waiting for a campaign approval: it becomes a
+          // task so the assistant's own mode decides whether it answers.
+          if (this.#isOwner(account, senderEmail)) {
+            const task = this.#recordTask({ account, m, senderEmail })
+            newTasks.push(task)
+            out.tasks.push({ id: task.id, from: task.from, subject: task.subject })
+            processKey(); continue
+          }
           const now = this.clock()
           const receivedAtIso = new Date(now).toISOString()
           const rawText = typeof m.text === 'string' ? m.text : ''
@@ -1585,6 +1594,11 @@ export class DotmailEngine {
       this.#commit()
       return { id: taskId, draftOnly }
     })
+  }
+
+  /** True once any mailbox has an IMAP cursor; a fresh install has none. */
+  hasCursor() {
+    return Object.values(this.#state.cursors ?? {}).some(cursor => cursor && cursor.uidValidity)
   }
 
   /** When the inbox was last checked, per mailbox, so the panel can say so. */

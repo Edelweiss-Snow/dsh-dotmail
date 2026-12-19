@@ -272,6 +272,10 @@ export function apply(ctx, config) {
       }
     }
     for (const accountId of engine.listAccounts()) watch(accountId)
+    // One pass at startup: mail that arrived while the app was closed is
+    // caught up immediately instead of waiting for the safety poll. A fresh
+    // install has no cursor yet, so that pass is left to the first real sync.
+    if (engine.hasCursor()) tick()
     const timer = setInterval(tick, POLL_INTERVAL_MS)
     if (typeof timer.unref === 'function') timer.unref()
     return () => {

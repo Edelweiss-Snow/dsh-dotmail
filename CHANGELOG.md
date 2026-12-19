@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.9 — 2026-12-19
+
+A trusted address answering a thread is an instruction, not an outreach reply.
+
+- A reply that matches a campaign thread used to be filed only as a campaign reply job, which always needs a human approval step — so the assistant never answered it, even when the sender was you or an address you trusted. Such a reply now becomes a task, and the assistant's own mode decides whether it answers.
+- Startup catches up: when a cursor already exists, the plugin runs one inbox pass on load instead of waiting for the safety poll.
+- Tests: 72 pass.
+
 ## 0.3.8 — 2026-12-19
 
 Mail is pushed instead of polled.

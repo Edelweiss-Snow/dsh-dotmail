@@ -277,3 +277,27 @@ test('the panel can tell when the inbox was last checked', async () => {
   const at = m.engine.inboxCheckedAt('test')
   assert.match(at, /^\d{4}-\d{2}-\d{2}T/)
 })
+
+test('a trusted sender replying into a thread is an instruction, not an outreach reply', async () => {
+  const m = makeEngine({ composer: fakeComposer({ body: '好的，我记下了。' }) })
+  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: ['alice@example.test'] })
+  const c = await m.engine.createCampaign({ accountId: 'test', name: 'T', subject: 'hi', body: 'hi' })
+  await m.engine.addRecipients({ campaignId: c.id, recipients: [{ email: 'alice@example.test' }] })
+  const ticket = await m.engine.buildApprovalTicket({ campaignId: c.id })
+  await m.engine.recordApproval({ campaignId: c.id, digest: ticket.digest, approved: true })
+  await m.engine.run({ campaignId: c.id })
+  const sent = m.smtp.sent[0]
+
+  await m.engine.syncInbox({ accountId: 'test' })
+  m.inbox.messages.push(incoming({
+    uid: 71, from: [{ address: 'alice@example.test', name: 'Alice' }], messageId: '<own@x>',
+    inReplyTo: sent.messageId, references: [sent.messageId], subject: 'Re: hi',
+  }))
+  const out = await m.engine.syncInbox({ accountId: 'test' })
+
+  const jobs = await m.engine.listReplyJobs({})
+  assert.equal(jobs.length, 0, 'not filed as an outreach reply')
+  assert.equal(out.tasks.length, 1, 'filed as a task')
+  assert.equal(out.autoReplied.length, 1, 'the assistant answered it per its own mode')
+  assert.equal(m.smtp.sent[1].to, 'alice@example.test')
+})
