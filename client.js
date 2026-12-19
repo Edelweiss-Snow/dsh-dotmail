@@ -200,6 +200,8 @@ window.__ModuleLoader__.load({
       ccOwnerLabel: '回信时默认抄送我自己',
       assistantNameLabel: '助手叫什么名字',
       assistantNameHelp: '回信里用它自称，默认 Dot',
+      modelReady: '回信由这个模型写：',
+      modelMissing: '没有可用的默认模型，自动回信会全部转为你确认。',
       selfIntroLabel: '自我介绍（放在回信开头）',
       selfIntroHelp: '让收件人知道是助手在回复；留空则不添加。',
       selfIntroPh: '例如：我是 XX 的邮件助手。',
@@ -351,6 +353,8 @@ window.__ModuleLoader__.load({
       ccOwnerLabel: 'Copy me on every reply',
       assistantNameLabel: 'Assistant name',
       assistantNameHelp: 'How it refers to itself; Dot by default',
+      modelReady: 'Replies are written by',
+      modelMissing: 'No default model is available, so every auto-reply waits for you.',
       selfIntroLabel: 'Self-introduction (prefixed to replies)',
       selfIntroHelp: 'Tells the recipient an assistant is replying.',
       selfIntroPh: 'e.g. I am the mail assistant for …',
@@ -1344,6 +1348,10 @@ window.__ModuleLoader__.load({
         notice ? h('div', { className: 'dm-note dm-note-good' }, notice) : null,
         h(Card, { title: t('assistantTitle') },
           h('p', { className: 'dm-help' }, t('assistantHelp')),
+          h('p', { className: `dm-help${state?.assistant?.ready ? '' : ' dm-warn'}` },
+            state?.assistant?.ready
+              ? `${t('modelReady')} ${state.assistant.provider} / ${state.assistant.model}`
+              : t('modelMissing')),
           h('div', { className: 'dm-mode-pick' }, MODES.map(([key, label, help]) =>
             h('button', {
               type: 'button', key,
@@ -1530,6 +1538,7 @@ window.__ModuleLoader__.load({
 .dm-sub{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px}
 .dm-muted{color:var(--dsw-alias-label-tertiary);font-size:13px}
 .dm-help{color:var(--dsw-alias-label-caption);font-size:12px;margin:4px 0;line-height:1.5}
+.dm-warn{color:var(--dsw-alias-state-warning-primary,#b7791f)}
 .dm-tabs{display:flex;gap:4px;border-bottom:1px solid var(--dsw-alias-border-l1);margin-bottom:20px;flex-wrap:wrap}
 .dm-tab{appearance:none;background:transparent;border:0;border-bottom:2px solid transparent;color:var(--dsw-alias-label-secondary);padding:9px 12px;font:inherit;font-size:13.5px;cursor:pointer;border-radius:8px 8px 0 0}
 .dm-tab:hover{background:var(--dsw-alias-interactive-bg-hover)}

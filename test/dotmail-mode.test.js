@@ -164,3 +164,14 @@ test('a human can still answer a task directly, and it is threaded and cc-ed', a
   assert.equal(m.engine.listTasks({})[0].status, 'replied')
   await assert.rejects(m.engine.replyToTask({ taskId: task.id, body: '再来一封' }), (e) => e.code === 'INVALID_INPUT')
 })
+
+test('the panel can tell whether the assistant has a model at all', () => {
+  const withoutModel = makeEngine()
+  assert.equal(withoutModel.engine.assistantStatus().ready, false)
+  assert.equal(withoutModel.engine.assistantStatus().reason, 'no_model')
+
+  const m = makeEngine({ composer: fakeComposer() })
+  const status = m.engine.assistantStatus()
+  assert.equal(status.ready, true)
+  assert.equal(status.provider, 'test')
+})

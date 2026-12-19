@@ -127,7 +127,8 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         const rules = typeof engine.listRules === 'function' ? engine.listRules() : []
         const tasks = typeof engine.listTasks === 'function' ? engine.listTasks({ limit: 50 }) : []
         const settings = engine.settings ?? null
-        const data = { accounts, campaigns, replies, counts, rules, tasks, settings, serverNow: new Date().toISOString() }
+        const assistant = typeof engine.assistantStatus === 'function' ? engine.assistantStatus() : null
+        const data = { accounts, campaigns, replies, counts, rules, tasks, settings, assistant, serverNow: new Date().toISOString() }
         return sendOk(res, data)
       }
       const body = await readJson(req, route === 'attachments/upload' ? UPLOAD_BODY_LIMIT : BODY_LIMIT)

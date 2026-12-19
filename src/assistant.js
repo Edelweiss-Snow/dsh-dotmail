@@ -83,6 +83,13 @@ export function createComposer({ llm, selection, logger } = {}) {
     available() {
       return currentSelection() !== null
     },
+    /** Shown in the panel so "why did nothing auto-send" is answerable. */
+    status() {
+      const choice = currentSelection()
+      return choice
+        ? { ready: true, provider: choice.provider, model: choice.model }
+        : { ready: false, provider: null, model: null }
+    },
 
     async compose({ task, settings, rule, account }) {
       const choice = currentSelection()

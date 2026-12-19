@@ -55,6 +55,7 @@ export function fakeComposer({ body, fail } = {}) {
     // A configured model that then fails covers the "compose_failed" path;
     // a missing model is `composer === null`.
     available: () => true,
+    status: () => ({ ready: true, provider: 'test', model: 'fake-model' }),
     async compose({ task, settings, rule }) {
       calls.push({ task, settings, rule })
       if (fail) throw Object.assign(new Error('model down'), { code: 'COMPOSE_FAILED' })

@@ -1097,6 +1097,16 @@ export class DotmailEngine {
     })
   }
 
+  /** Whether the assistant can write replies at all, and with which model. */
+  assistantStatus() {
+    if (!this.composer) return { ready: false, provider: null, model: null, reason: 'no_model' }
+    if (typeof this.composer.status === 'function') {
+      const status = this.composer.status()
+      return { ...status, reason: status.ready ? null : 'no_model' }
+    }
+    return { ready: this.composer.available ? this.composer.available() : true, provider: null, model: null, reason: null }
+  }
+
   listRules() {
     return Object.values(this.#state.rules ?? {})
       .sort((a, b) => a.createdAt - b.createdAt)
