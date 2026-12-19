@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.6 — 2026-12-19
+
+- **Recipients are now chips, not a text blob.** Type an address (or `Alice <a@b.com>`, or `a@b.com, Alice`), press Enter or click 添加, and it becomes a removable chip. Backspace on an empty input removes the last one. Pastes containing several lines are split automatically, and duplicates are skipped with a message instead of silently doubling.
+- **「批量粘贴多个收件人」** opens a small textarea for adding a whole list at once, then closes.
+- **Variable insertion no longer looks like template code.** The three dashed `{{…}}` buttons are gone; a single low-key line under the body reads 插入：收件人名字 · 收件人邮箱 · 其他信息…, and tokens are inserted **at the caret** instead of piling up at the end of the body.
+- Envelope labels are now uniform three-character words (发件人 / 收件人 / 主题) so 「用哪个邮箱发」 no longer wraps onto two lines.
+- Tests: the compose test now covers chip add, duplicate skipping and the resulting payload (51 total).
+
 ## 0.2.5 — 2026-12-19
 
 - **The compose screen now looks like an email client instead of a stack of form fields.** Sender, recipients and subject sit in an envelope block with hairline separators, the body is a plain writing area, and attachments/preview/approval options follow underneath.

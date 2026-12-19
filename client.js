@@ -130,9 +130,9 @@ window.__ModuleLoader__.load({
       bodyPh: '在这里写正文。想放对方名字，就点下面的「插入名字」。',
       bodyHelpNew: '写在双花括号里的内容会换成每个人的信息；不用也可以，纯文本照样发。',
       insertVar: '插入：',
-      varName: '对方名字',
-      varEmail: '对方邮箱',
-      varCustom: '别的变量…',
+      varName: '收件人名字',
+      varEmail: '收件人邮箱',
+      varCustom: '其他信息…',
       customVarPrompt: '变量名（字母或数字，例如 venue）',
       previewTitle: '对方实际会看到',
       previewNote: '按第一位收件人预览',
@@ -156,6 +156,19 @@ window.__ModuleLoader__.load({
       toLabel: '收件人',
       toPlaceholder: '每行一位，例：alice@example.com, Alice',
       bodyPlaceholder: '',
+      fromLabel: '发件人',
+      toPlaceholder: '输入邮箱后按回车，或用下面「批量粘贴」',
+      addRecipient: '添加',
+      needRecipient: '请先添加至少一位收件人',
+      needSubject: '请填写主题',
+      needBody: '请填写正文',
+      duplicateSkipped: '条重复已跳过',
+      removeRecipient: '移除',
+      bulkPaste: '批量粘贴多个收件人',
+      bulkClose: '收起批量粘贴',
+      bulkPlaceholder: '每行一条：alice@example.com, Alice\nbob@example.com, Bob',
+      addToList: '添加这些收件人',
+      recipientCount: '位收件人',
       attachHint: '可选，最多 5 个文件',
       moreOptions: '可选：没回复时提醒一次',
       attachApprovedNote: '以下附件会一起发出；批准即锁定这些文件当前的内容。',
@@ -239,6 +252,19 @@ window.__ModuleLoader__.load({
       toLabel: 'To',
       toPlaceholder: 'One per line, e.g. alice@example.com, Alice',
       bodyPlaceholder: '',
+      fromLabel: 'From',
+      toPlaceholder: 'Type an address and press Enter, or use bulk paste below',
+      addRecipient: 'Add',
+      needRecipient: 'Add at least one recipient',
+      needSubject: 'Add a subject',
+      needBody: 'Write the body',
+      duplicateSkipped: 'duplicate(s) skipped',
+      removeRecipient: 'Remove',
+      bulkPaste: 'Paste several at once',
+      bulkClose: 'Hide bulk paste',
+      bulkPlaceholder: 'One per line: alice@example.com, Alice',
+      addToList: 'Add these recipients',
+      recipientCount: 'recipients',
       attachHint: 'Optional, up to 5 files',
       moreOptions: 'Optional: one reminder if no reply',
       attachApprovedNote: 'These files are sent along; approving locks their current contents.',
@@ -801,18 +827,42 @@ window.__ModuleLoader__.load({
     function Compose({ api, t, state, onCreated }) {
       const accounts = (state?.accounts ?? []).filter(a => a.ready)
       const [form, setForm] = useState({
-        accountId: accounts[0]?.id ?? '', name: '', subject: '', body: '', recipients: '',
+        accountId: accounts[0]?.id ?? '', name: '', subject: '', body: '',
         followUpHours: '', followUpSubject: '', followUpBody: '', approvalMode: 'per_message',
         attachments: [],
       })
-      const [parsed, setParsed] = useState({ recipients: [], errors: [] })
+      // Recipients are a list of chips, not free text: you add one, it stays.
+      const [recipients, setRecipients] = useState([])
+      const [draft, setDraft] = useState('')
+      const [bulkOpen, setBulkOpen] = useState(false)
+      const [bulkText, setBulkText] = useState('')
+      const [recipientError, setRecipientError] = useState('')
       const [busy, setBusy] = useState('')
       const [error, setError] = useState('')
+      const bodyRef = useRef(null)
       const set = patch => setForm(prev => ({ ...prev, ...patch }))
-      useEffect(() => { setParsed(parseRecipients(form.recipients)) }, [form.recipients])
       if (!accounts.length) return h('div', { className: 'dm-empty' }, t('noAccounts'))
 
-      const first = parsed.recipients[0]
+      const addRecipientsFrom = (text) => {
+        const parsed = parseRecipients(text)
+        const known = new Set(recipients.map(r => r.email))
+        const fresh = parsed.recipients.filter(r => !known.has(r.email))
+        const dupes = parsed.recipients.length - fresh.length
+        if (fresh.length) setRecipients(prev => [...prev, ...fresh])
+        const notes = []
+        if (parsed.errors.length) notes.push(parsed.errors.join('；'))
+        if (dupes > 0) notes.push(`${dupes} ${t('duplicateSkipped')}`)
+        setRecipientError(notes.join('；'))
+        return fresh.length
+      }
+      const addFromInput = () => {
+        const value = draft.trim()
+        if (!value) return
+        if (addRecipientsFrom(value) > 0) { setDraft(''); setRecipientError('') }
+      }
+      const removeRecipient = (email) => setRecipients(prev => prev.filter(r => r.email !== email))
+
+      const first = recipients[0]
       const usedVariables = useMemo(() => new Set([...templateVariables(form.subject), ...templateVariables(form.body)]), [form.subject, form.body])
       const preview = useMemo(() => {
         if (!first) return null
@@ -823,7 +873,7 @@ window.__ModuleLoader__.load({
       }, [first, form.subject, form.body])
       const gaps = useMemo(() => {
         const bad = new Map()
-        for (const r of parsed.recipients) {
+        for (const r of recipients) {
           const values = { ...r.variables, name: r.name ?? '', email: r.email }
           for (const key of usedVariables) {
             if (!Object.hasOwn(values, key) || values[key] === '') {
@@ -833,14 +883,26 @@ window.__ModuleLoader__.load({
           }
         }
         return [...bad.entries()]
-      }, [parsed.recipients, usedVariables])
+      }, [recipients, usedVariables])
 
-      const insert = (token) => set({ body: `${form.body}${form.body && !/\s$/.test(form.body) ? ' ' : ''}${token}` })
+      // Insert where the caret is, not at the end: clicking twice must not pile
+      // tokens up at the bottom of the body.
+      const insertToken = (token) => {
+        const el = bodyRef.current
+        const start = el && typeof el.selectionStart === 'number' ? el.selectionStart : form.body.length
+        const end = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : form.body.length
+        const next = `${form.body.slice(0, start)}${token}${form.body.slice(end)}`
+        set({ body: next })
+        if (el) {
+          const caret = start + token.length
+          setTimeout(() => { try { el.focus(); el.setSelectionRange(caret, caret) } catch { /* detached */ } }, 0)
+        }
+      }
       const insertCustom = () => {
         const name = window.prompt(t('customVarPrompt'))
         if (!name) return
         const clean = String(name).trim().replace(/[^A-Za-z0-9_]/g, '')
-        if (clean) insert(`{{${clean}}}`)
+        if (clean) insertToken(`{{${clean}}}`)
       }
 
       const onFiles = async (event) => {
@@ -865,13 +927,12 @@ window.__ModuleLoader__.load({
 
       const submit = async () => {
         setError('')
-        if (!parsed.recipients.length) { setError(t('recipientsLabel')); return }
-        if (parsed.errors.length) { setError(parsed.errors.join('；')); return }
+        if (!recipients.length) { setError(t('needRecipient')); return }
         if (!form.accountId) { setError(t('fromAccount')); return }
-        if (!form.subject.trim()) { setError(t('subject')); return }
-        if (!form.body.trim()) { setError(t('bodyLabel')); return }
+        if (!form.subject.trim()) { setError(t('needSubject')); return }
+        if (!form.body.trim()) { setError(t('needBody')); return }
         if (gaps.length) {
-          setError(`${t('missingVars')} ${gaps.map(([key, who]) => `{{${key}}}（${who.length} ${t('recipientsShort')}）`).join('、')}`)
+          setError(`${t('missingVars')} ${gaps.map(([key, who]) => `${key}（${who.length} ${t('recipientsShort')}）`).join('、')}`)
           return
         }
         setBusy('create')
@@ -882,52 +943,73 @@ window.__ModuleLoader__.load({
           }
           const created = await api.createCampaign({
             accountId: form.accountId, name: form.name || form.subject || 'Dotmail',
-            subject: form.subject, body: form.body, recipients: parsed.recipients, policy,
+            subject: form.subject, body: form.body, recipients, policy,
             ...(form.attachments.length ? { attachmentIds: form.attachments.map(a => a.id) } : {}),
           })
           onCreated?.(created.campaignId)
         } catch (e) { setError(e.message) } finally { setBusy('') }
       }
 
+      const variableHints = h('span', { className: 'dm-vars' },
+        h('span', { className: 'dm-muted' }, `${t('insertVar')} `),
+        h('button', { type: 'button', className: 'dm-varlink', onClick: () => insertToken('{{name}}') }, t('varName')),
+        h('span', { className: 'dm-vars-sep' }, '·'),
+        h('button', { type: 'button', className: 'dm-varlink', onClick: () => insertToken('{{email}}') }, t('varEmail')),
+        h('span', { className: 'dm-vars-sep' }, '·'),
+        h('button', { type: 'button', className: 'dm-varlink', onClick: insertCustom }, t('varCustom')))
+
       return h('div', { className: 'dm-mail' },
         h(ErrorNote, { error }),
         h('div', { className: 'dm-env' },
           h('label', { className: 'dm-env-row' },
-            h('span', { className: 'dm-env-label' }, t('fromAccount')),
+            h('span', { className: 'dm-env-label' }, t('fromLabel')),
             h('select', { className: 'dm-env-input', value: form.accountId, onChange: e => set({ accountId: e.target.value }) },
               accounts.map(a => h('option', { key: a.id, value: a.id }, a.email)))),
-          h('label', { className: 'dm-env-row dm-env-top' },
+          h('div', { className: 'dm-env-row dm-env-top' },
             h('span', { className: 'dm-env-label' }, t('toLabel')),
-            h('textarea', {
-              className: 'dm-env-input dm-env-to', rows: 2, value: form.recipients,
-              placeholder: t('toPlaceholder'), onChange: e => set({ recipients: e.target.value }),
-            })),
+            h('div', { className: 'dm-to-box' },
+              recipients.map(r => h('span', { className: 'dm-to-chip', key: r.email },
+                r.name ? `${r.name} <${r.email}>` : r.email,
+                h('button', { type: 'button', className: 'dm-chip-x', title: t('removeRecipient'), onClick: () => removeRecipient(r.email) }, '×'))),
+              h('input', {
+                className: 'dm-to-input', value: draft, placeholder: recipients.length ? '' : t('toPlaceholder'),
+                onChange: e => setDraft(e.target.value),
+                onKeyDown: e => {
+                  if (e.key === 'Enter') { e.preventDefault(); addFromInput() }
+                  if (e.key === 'Backspace' && !draft && recipients.length) removeRecipient(recipients[recipients.length - 1].email)
+                },
+                onBlur: () => { if (draft.trim()) addFromInput() },
+              }),
+              h('button', { type: 'button', className: 'dm-to-add', onClick: addFromInput, disabled: !draft.trim() }, t('addRecipient')))),
           h('label', { className: 'dm-env-row' },
             h('span', { className: 'dm-env-label' }, t('subject')),
             h('input', { className: 'dm-env-input', value: form.subject, placeholder: t('subjectPh'), onChange: e => set({ subject: e.target.value }) }))),
 
-        h('div', { className: 'dm-to-summary' },
-          parsed.recipients.length
-            ? h('div', { className: 'dm-chips' }, parsed.recipients.map((r, i) =>
-              h('span', { className: 'dm-chip', key: `${r.email}-${i}` }, r.name ? `${r.name} <${r.email}>` : r.email)))
-            : null,
-          parsed.errors.length ? h('div', { className: 'dm-note dm-note-bad' }, parsed.errors.join('；')) : null,
-          gaps.length
-            ? h('div', { className: 'dm-note dm-note-bad' },
-              `${t('missingVars')} ${gaps.map(([key, who]) => `{{${key}}}（${who.length} ${t('recipientsShort')}）`).join('、')}`)
-            : null),
-
-        h('div', { className: 'dm-toolbar' },
-          h('span', { className: 'dm-muted' }, t('insertVar')),
-          h('button', { type: 'button', className: 'dm-var', onClick: () => insert('{{name}}') }, t('varName')),
-          h('button', { type: 'button', className: 'dm-var', onClick: () => insert('{{email}}') }, t('varEmail')),
-          h('button', { type: 'button', className: 'dm-var', onClick: insertCustom }, t('varCustom'))),
+        h('div', { className: 'dm-to-tools' },
+          h('button', { type: 'button', className: 'dm-varlink', onClick: () => setBulkOpen(v => !v) },
+            bulkOpen ? t('bulkClose') : t('bulkPaste')),
+          h('span', { className: 'dm-muted' }, `${recipients.length} ${t('recipientCount')}`)),
+        bulkOpen
+          ? h('div', { className: 'dm-bulk' },
+            h('textarea', {
+              className: 'dm-bulk-text', rows: 4, value: bulkText,
+              placeholder: t('bulkPlaceholder'), onChange: e => setBulkText(e.target.value),
+            }),
+            h('div', { className: 'dm-row' },
+              h(Button, { kind: 'primary', disabled: !bulkText.trim(), onClick: () => { if (addRecipientsFrom(bulkText) > 0) { setBulkText(''); setBulkOpen(false) } } }, t('addToList')),
+              h(Button, { kind: 'ghost', onClick: () => setBulkOpen(false) }, t('cancel'))))
+          : null,
+        recipientError ? h('div', { className: 'dm-note dm-note-bad' }, recipientError) : null,
+        gaps.length
+          ? h('div', { className: 'dm-note dm-note-bad' },
+            `${t('missingVars')} ${gaps.map(([key, who]) => `${key}（${who.length} ${t('recipientsShort')}）`).join('、')}`)
+          : null,
 
         h('textarea', {
-          className: 'dm-body', rows: 12, value: form.body,
+          ref: bodyRef, className: 'dm-body', rows: 12, value: form.body,
           placeholder: t('bodyPlaceholder'), onChange: e => set({ body: e.target.value }),
         }),
-        h('p', { className: 'dm-help' }, t('bodyHelpNew')),
+        h('div', { className: 'dm-body-foot' }, variableHints),
 
         h('div', { className: 'dm-attach-row' },
           h('label', { className: 'dm-attach-add' },
@@ -938,7 +1020,7 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dm-chip dm-chip-file', key: a.id },
                 `${a.filename} · ${fmtSize(a.size)}`,
                 h('button', { type: 'button', className: 'dm-chip-x', onClick: () => removeAttachment(a), title: t('removeFile') }, '×'))))
-            : h('span', { className: 'dm-muted' }, t('attachHint'))),
+            : null),
 
         preview
           ? h('details', { className: 'dm-preview-wrap' },
@@ -947,7 +1029,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dm-preview-row' }, h('span', { className: 'dm-muted' }, t('previewTo')), h('strong', null, preview.subject || '—')),
               h('pre', { className: 'dm-preview-body' }, preview.body || '—'),
               preview.missing.length
-                ? h('div', { className: 'dm-note dm-note-bad' }, `${t('missingVars')} ${preview.missing.map(k => `{{${k}}}`).join('、')}`)
+                ? h('div', { className: 'dm-note dm-note-bad' }, `${t('missingVars')} ${preview.missing.join('、')}`)
                 : null))
           : null,
 
@@ -1262,6 +1344,21 @@ window.__ModuleLoader__.load({
 .dm-page .dm-preview-wrap .dm-preview{margin-top:10px}
 .dm-page .dm-compose-foot{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--dsw-alias-border-l1);margin-top:6px;padding-top:14px}
 .dm-page .dm-row-end{justify-content:flex-end}
+.dm-page .dm-to-box{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:2px 0}
+.dm-page .dm-to-chip{display:inline-flex;align-items:center;gap:5px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:999px;padding:3px 6px 3px 10px;font-size:12.5px;color:var(--dsw-alias-label-primary);max-width:100%}
+.dm-page .dm-to-chip .dm-chip-x{font-size:14px;padding:0 2px}
+.dm-page .dm-env .dm-to-input{border:none;background:transparent;box-shadow:none;padding:2px 0;flex:1;min-width:180px;font-size:13.5px;outline:none;border-radius:0;width:auto}
+.dm-page .dm-to-add{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;border-radius:7px;padding:4px 10px;cursor:pointer;white-space:nowrap}
+.dm-page .dm-to-add:hover:not(:disabled){color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
+.dm-page .dm-to-add:disabled{opacity:.45;cursor:default}
+.dm-page .dm-to-tools{display:flex;gap:12px;align-items:center;font-size:12px;padding:8px 0 2px}
+.dm-page .dm-bulk{margin:6px 0 4px}
+.dm-page .dm-env .dm-bulk-text{font-size:13px;line-height:1.6;border-radius:10px}
+.dm-page .dm-body-foot{display:flex;justify-content:flex-start;padding:0 0 4px}
+.dm-page .dm-vars{display:flex;align-items:center;gap:4px;font-size:12px;flex-wrap:wrap}
+.dm-page .dm-varlink{font:inherit;font-size:12px;background:none;border:none;padding:0;cursor:pointer;color:var(--dsw-alias-label-secondary);text-decoration:underline;text-decoration-style:dotted;text-underline-offset:2px}
+.dm-page .dm-varlink:hover{color:var(--dsw-alias-label-primary)}
+.dm-page .dm-vars-sep{color:var(--dsw-alias-label-caption)}
 .dm-var-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:-4px 0 12px}
 .dm-var-label{font-size:12px;color:var(--dsw-alias-label-caption);margin-right:2px}
 .dm-var{font:inherit;font-size:12px;padding:3px 10px;border-radius:999px;cursor:pointer;border:1px dashed var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary)}

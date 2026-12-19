@@ -296,7 +296,21 @@ test('compose defaults to per-message approval so a new send never starts in bat
   }
   await setValue(document.querySelector('input[placeholder="subjectPh"]'), '周末有空吗')
   await setValue(document.querySelector('textarea.dm-body'), '你好 {{name}}，周末有空吗？')
-  await setValue(document.querySelector('textarea.dm-env-to'), 'alice@example.test, Alice')
+  // Recipients are added as chips, not typed into a blob.
+  await setValue(document.querySelector('input.dm-to-input'), 'alice@example.test, Alice')
+  await act(async () => {
+    document.querySelector('.dm-to-add').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    await new Promise(r => setTimeout(r, 0))
+  })
+  assert.equal(document.querySelectorAll('.dm-to-chip').length, 1, 'the address became a chip')
+  assert.match(document.querySelector('.dm-to-chip').textContent, /alice@example\.test/)
+  // Adding the same address again must not duplicate it.
+  await setValue(document.querySelector('input.dm-to-input'), 'alice@example.test, Alice')
+  await act(async () => {
+    document.querySelector('.dm-to-add').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
+    await new Promise(r => setTimeout(r, 0))
+  })
+  assert.equal(document.querySelectorAll('.dm-to-chip').length, 1, 'duplicates are skipped')
 
   const submit = [...document.querySelectorAll('button')].find(b => b.textContent === 'createDrafts')
   assert.ok(submit, 'the create button exists')
