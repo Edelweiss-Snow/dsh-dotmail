@@ -167,7 +167,7 @@ test('pausing a mailbox through the panel route comes back as 已暂停, and can
   const { act } = await import('react')
 
   const t = key => ({
-    pause: '暂停邮箱', resume: '恢复收发', pausedBadge: '已暂停',
+    pause: '暂停邮箱', resume: '恢复邮箱', pausedBadge: '已暂停',
     pauseHelp: '暂停后不收信也不发信', roleHelp: '助手邮箱帮人收发信',
     roleAssistant: '助手邮箱', rolePersonal: '个人邮箱', ready: '可用', missingPassword: '缺密码',
     imapOn: '可收信', imapOff: '只发不收', delete: '删除账号', confirmDelete: '确定删除？',
@@ -199,7 +199,7 @@ test('pausing a mailbox through the panel route comes back as 已暂停, and can
   await act(async () => { buttons()[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
   await act(async () => { await new Promise(r => setTimeout(r, 10)) })
   assert.match(text(), /已暂停/, 'the row shows the pause it just asked for')
-  assert.match(buttons()[0].textContent, /恢复收发/, 'and offers the way back')
+  assert.match(buttons()[0].textContent, /恢复邮箱/, 'and offers the way back')
 
   await act(async () => { buttons()[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
   await act(async () => { await new Promise(r => setTimeout(r, 10)) })
