@@ -148,3 +148,68 @@ test('real server payloads render in the real panel without crashing', async () 
   delete globalThis.IS_REACT_ACT_ENVIRONMENT
   dom.window.close()
 })
+
+test('pausing a mailbox through the panel route comes back as 已暂停, and can be undone', async () => {
+  // The row used to get no `paused` field from /state, so the button could only
+  // ever pause: the row still said 暂停邮箱 and a second click did nothing.
+  const handler = mountPlugin()
+  const { AccountList } = loadClient()
+
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://127.0.0.1:57901/' })
+  const hadNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const previous = { window: globalThis.window, document: globalThis.document }
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true, writable: true })
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const { createRoot } = await import('react-dom/client')
+  const { act } = await import('react')
+
+  const t = key => ({
+    pause: '暂停邮箱', resume: '恢复收发', pausedBadge: '已暂停',
+    pauseHelp: '暂停后不收信也不发信', roleHelp: '助手邮箱帮人收发信',
+    roleAssistant: '助手邮箱', rolePersonal: '个人邮箱', ready: '可用', missingPassword: '缺密码',
+    imapOn: '可收信', imapOff: '只发不收', delete: '删除账号', confirmDelete: '确定删除？',
+    makePersonal: '设为个人邮箱', makeAssistant: '设为助手邮箱', noAccounts: '还没有邮箱账号',
+  })[key] ?? key
+
+  const api = {
+    state: () => call(handler),
+    setAccountPaused: body => call(handler, { method: 'POST', route: 'accounts/pause', body }),
+    setAccountRole: body => call(handler, { method: 'POST', route: 'accounts/role', body }),
+  }
+
+  const initial = await api.state()
+  const Harness = () => {
+    const [state, setState] = React.useState(initial)
+    return React.createElement(AccountList, {
+      api, t, state, onEdit: () => {}, setError: () => {},
+      refresh: async () => setState(await api.state()),
+    })
+  }
+
+  const root = createRoot(document.getElementById('root'))
+  await act(async () => { root.render(React.createElement(Harness)) })
+  const text = () => document.getElementById('root').textContent
+  const buttons = () => [...document.querySelectorAll('.dm-account-actions button')]
+  assert.match(text(), /暂停邮箱/)
+  assert.doesNotMatch(text(), /已暂停/)
+
+  await act(async () => { buttons()[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+  await act(async () => { await new Promise(r => setTimeout(r, 10)) })
+  assert.match(text(), /已暂停/, 'the row shows the pause it just asked for')
+  assert.match(buttons()[0].textContent, /恢复收发/, 'and offers the way back')
+
+  await act(async () => { buttons()[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+  await act(async () => { await new Promise(r => setTimeout(r, 10)) })
+  assert.doesNotMatch(text(), /已暂停/, 'resuming clears the badge')
+  assert.match(buttons()[0].textContent, /暂停邮箱/)
+
+  await act(async () => { root.unmount() })
+  globalThis.window = previous.window
+  globalThis.document = previous.document
+  if (hadNavigator) Object.defineProperty(globalThis, 'navigator', hadNavigator)
+  else delete globalThis.navigator
+  delete globalThis.IS_REACT_ACT_ENVIRONMENT
+})

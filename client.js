@@ -966,6 +966,19 @@ window.__ModuleLoader__.load({
     // ---------- pages ----------
     function AccountList({ api, t, state, onEdit, refresh, setError }) {
       const accounts = state?.accounts ?? []
+      // Every action here is a round trip to the engine. While it runs the row
+      // says so, and a click that used to look dead now shows it was taken.
+      const [busy, setBusy] = useState('')
+      const act = (id, run) => {
+        if (busy) return
+        setBusy(id)
+        setError('')
+        Promise.resolve()
+          .then(run)
+          .then(refresh)
+          .catch(e => setError(e.message))
+          .finally(() => setBusy(''))
+      }
       if (!accounts.length) return h('div', { className: 'dm-empty' }, t('noAccounts'))
       return h('div', null,
         h('p', { className: 'dm-help' }, t('roleHelp')),
@@ -981,33 +994,24 @@ window.__ModuleLoader__.load({
               h(Badge, { tone: account.imap ? 'info' : 'muted' }, account.imap ? t('imapOn') : t('imapOff')),
               account.paused ? h(Badge, { tone: 'warn' }, t('pausedBadge')) : null,
               account.source === 'panel' ? h(Badge, { tone: 'muted' }, '面板') : null)),
-          h('div', { className: 'dm-row' },
+          h('div', { className: 'dm-account-actions' },
             h(Button, {
-              kind: 'ghost',
               title: t('pauseHelp'),
-              onClick: async () => {
-                try {
-                  await api.setAccountPaused({ accountId: account.id, paused: !account.paused })
-                  refresh()
-                } catch (e) { setError(e.message) }
-              },
+              disabled: busy === account.id,
+              onClick: () => act(account.id, () => api.setAccountPaused({ accountId: account.id, paused: !account.paused })),
             }, account.paused ? t('resume') : t('pause')),
             h(Button, {
-              kind: 'ghost',
-              onClick: async () => {
-                try {
-                  await api.setAccountRole({ accountId: account.id, role: account.role === 'personal' ? 'assistant' : 'personal' })
-                  refresh()
-                } catch (e) { setError(e.message) }
-              },
+              disabled: busy === account.id,
+              onClick: () => act(account.id, () => api.setAccountRole({ accountId: account.id, role: account.role === 'personal' ? 'assistant' : 'personal' })),
             }, account.role === 'personal' ? t('makeAssistant') : t('makePersonal')),
-            account.source === 'panel' ? h(Button, { onClick: () => onEdit(account) }, '编辑') : null,
+            account.source === 'panel' ? h(Button, { disabled: busy === account.id, onClick: () => onEdit(account) }, '编辑') : null,
             account.source === 'panel'
               ? h(Button, {
-                kind: 'ghost',
-                onClick: async () => {
+                kind: 'danger-quiet',
+                disabled: busy === account.id,
+                onClick: () => {
                   if (!window.confirm(t('confirmDelete'))) return
-                  try { await api.deleteAccount({ accountId: account.id }); refresh() } catch (e) { setError(e.message) }
+                  act(account.id, () => api.deleteAccount({ accountId: account.id }))
                 },
               }, t('delete'))
               : h('span', { className: 'dm-help' }, '来自插件配置'))))))
@@ -1916,6 +1920,7 @@ window.__ModuleLoader__.load({
     module.exports.Compose = Compose
     module.exports.parseRecipients = parseRecipients
     module.exports.AccountForm = AccountForm
+    module.exports.AccountList = AccountList
     module.exports.CampaignPanel = CampaignPanel
     return module.exports
   },
@@ -1954,6 +1959,9 @@ window.__ModuleLoader__.load({
 .dm-btn-primary:hover:not(:disabled){filter:brightness(1.06);background:var(--dsw-alias-brand-primary)}
 .dm-btn-danger{background:var(--dsw-alias-state-error-primary,#c0392b);border-color:transparent;color:#fff}
 .dm-btn-ghost{background:transparent;border-color:transparent;color:var(--dsw-alias-label-secondary)}
+.dm-btn-danger-quiet{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c0392b) 40%,transparent);color:var(--dsw-alias-state-error-primary,#c0392b);background:transparent}
+.dm-btn-danger-quiet:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c0392b) 10%,transparent)}
+.dm-account-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .dm-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
 .dm-between{justify-content:space-between}
 .dm-field{display:flex;flex-direction:column;gap:5px;margin:10px 0;min-width:0}

@@ -178,3 +178,33 @@ test('attachments travel from the upload route into the approval ticket', async 
   assert.equal(stale.status, 400)
   assert.equal(stale.json.error.code, 'INVALID_ATTACHMENT')
 })
+
+test('the mailbox row buttons reach the real engine: pause, resume, role and delete', async () => {
+  const handler = mountPlugin()
+
+  const paused = await post(handler, 'accounts/pause', { accountId: 'work', paused: true })
+  assert.equal(paused.status, 200, paused.json?.error?.message)
+  assert.equal(paused.json.data.paused, true)
+
+  const afterPause = await call(handler, { method: 'GET', url: '/api/dotmail/state' })
+  assert.equal(afterPause.json.data.accounts[0].paused, true, 'the row can show the state it just set')
+
+  const resumed = await post(handler, 'accounts/pause', { accountId: 'work', paused: false })
+  assert.equal(resumed.status, 200, resumed.json?.error?.message)
+  const afterResume = await call(handler, { method: 'GET', url: '/api/dotmail/state' })
+  assert.equal(afterResume.json.data.accounts[0].paused, false)
+
+  const role = await post(handler, 'accounts/role', { accountId: 'work', role: 'personal' })
+  assert.equal(role.status, 200, role.json?.error?.message)
+  assert.equal(role.json.data.role, 'personal')
+
+  // An unknown mailbox is refused by name instead of silently doing nothing.
+  const wrong = await post(handler, 'accounts/pause', { accountId: 'nobody', paused: true })
+  assert.equal(wrong.status, 409)
+  assert.equal(wrong.json.error.code, 'ACCOUNT_UNAVAILABLE')
+
+  // A configured mailbox cannot be deleted from the panel.
+  const blocked = await post(handler, 'accounts/delete', { accountId: 'work' })
+  assert.equal(blocked.status, 409)
+  assert.equal(blocked.json.error.code, 'ACCOUNT_MANAGED_BY_CONFIG')
+})

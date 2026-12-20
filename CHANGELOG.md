@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.8 — 2026-12-20
+
+_0.3.12–0.4.7 shipped with their notes in the commit messages; this file resumes here._
+
+The pause button did nothing, and three of the four row actions looked like labels.
+
+- **Pause was broken end to end**: `/state` rebuilt each mailbox from a field whitelist that dropped `paused`, so the panel always believed the mailbox was running. A click sent `paused: true` (which worked), the row still said 「暂停邮箱」, and a second click sent `paused: true` again — so a paused mailbox could never be resumed from the panel. The field is now returned, and a contract test drives the real route and asserts the row flips to 「恢复收发」。
+- **Four real buttons**: 暂停邮箱, 设为个人邮箱 and 删除账号 were borderless text and read as labels next to the bordered 编辑. All four are now bordered buttons in one row; 删除账号 keeps the same shape with a quiet red outline.
+- **A click shows it was taken**: while the engine answers, the row's actions disable and the row keeps its state, instead of looking dead for the round trip.
+- Tests: 131 pass.
+
 ## 0.3.11 — 2026-12-19
 
 The first real automatic reply failed, and the panel leaked its cards.

@@ -84,6 +84,9 @@ function accountView(info, definition, configuredIds) {
     ready: Boolean(info.ready),
     smtp: info.smtp ?? Boolean(definition?.smtp?.host),
     imap: info.imap ?? Boolean(definition?.imap?.host),
+    // The row toggles this, so it has to come back: without it the panel always
+    // believes the mailbox is running and can only ever pause it.
+    paused: Boolean(info.paused),
     limits: info.limits ?? definition?.limits,
     ...(fromPanel ? { account: definition } : {}),
   }
