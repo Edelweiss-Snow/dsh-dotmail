@@ -136,6 +136,9 @@ test('config fails closed for duplicate ids, plaintext non-loopback and malforme
   // Plaintext on a public host is always rejected: either by schema validation
   // (if secure:false lacks its explicit opt-in) or by the TLS guard.
   assert.throws(() => apply(ctx, Config({ ...base(), accounts: [{ ...base().accounts[0], smtp: { host: 'smtp.example.test', port: 25, secure: false, requireTls: false } }] })), /plaintext SMTP/)
+  // An unsubscribe address is printed in every outgoing campaign message, so a
+  // malformed one is a configuration error, not a silently missing header.
+  assert.throws(() => apply(ctx, Config({ ...base(), accounts: [{ ...base().accounts[0], unsubscribeMailbox: 'not an address' }] })), /unsubscribeMailbox/)
   assert.equal(ctx.credentials.resolve !== undefined, true)
   const configured = Config({ ...base(), accounts: [{ ...base().accounts[0], limits: { dailyLimit: 2, minSpacingMs: 120000 } }] })
   assert.deepEqual(configured.accounts[0].limits, { dailyLimit: 2, minSpacingMs: 120000 })

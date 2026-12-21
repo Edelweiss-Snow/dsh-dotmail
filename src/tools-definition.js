@@ -8,12 +8,13 @@ const ACCOUNT_PROP = { type: 'string', description: 'Configured sending account 
 const CAMPAIGN_PROP = { type: 'string', description: 'Campaign id returned by dotmail_create_campaign.' }
 const POLICY_PROP = {
   type: 'object', additionalProperties: false,
-  description: 'Limits persist for this campaign. approvalMode defaults to per_message: a human approves each message. batch lets one human approval cover only the bounded drafts shown; it is visible and explicit. dailyLimit counts SMTP attempts per UTC day on the account; minSpacingMs is the minimum gap between attempts on the account. Campaign values can only tighten the account hard limits in configuration (defaults: dailyLimit 20, minSpacingMs 30000).',
+  description: 'Limits persist for this campaign. approvalMode defaults to per_message: a human approves each message. batch lets one human approval cover only the bounded drafts shown; it is visible and explicit. dailyLimit counts SMTP attempts per UTC day on the account; minSpacingMs is the minimum gap between attempts on the account. Campaign values can only tighten the account hard limits in configuration (defaults: dailyLimit 20, minSpacingMs 30000). ccOwner adds the owner as a Cc on every message of this campaign; it defaults to false so a batch of invitations does not fill the owner\'s inbox with copies they already approved.',
   properties: {
     approvalMode: { type: 'string', enum: ['per_message', 'batch'], description: 'per_message (default) or batch.' },
     dailyLimit: { type: 'integer', description: '1-500 attempts per account per UTC day; campaign value cannot exceed the configured account hard limit; default 20.' },
     maxPerRun: { type: 'integer', description: '1-50 SMTP attempts from this campaign in one dotmail_run call; default 5.' },
     minSpacingMs: { type: 'integer', description: '0-86400000 ms minimum gap between SMTP attempts on this account; campaign value cannot be below the configured account hard limit; default 30000.' },
+    ccOwner: { type: 'boolean', description: 'Copy the mailbox owner on each campaign message. Default false; only an explicit true enables it. Replies have their own assistant-level setting.' },
     followUp: {
       type: 'object', additionalProperties: false,
       description: 'Optional one approved follow-up if no reply arrives. Its template is rendered per recipient at add time, approved by a human and only sent after afterHours.',

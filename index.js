@@ -34,6 +34,7 @@ const Account = z.object({
   id: z.string().required(), email: z.string().required(), name: z.string(),
   login: z.string(), passwordRef: z.string().required(),
   smtp: Address.required(), imap: OptionalAddress, limits: AccountLimits,
+  unsubscribeMailbox: z.string().description('Optional address that collects opt-out requests. Campaign mail then carries a List-Unsubscribe header; without it no unsubscribe header is advertised, because promising a mailbox nobody reads is worse than no header at all.'),
 }).description('Outbound account. SMTP is required; adding imap enables reply pickup.')
 
 export const Config = z.object({
@@ -87,7 +88,18 @@ function accountReady(raw) {
   }
   if (!Number.isInteger(limits.dailyLimit) || limits.dailyLimit < 1 || limits.dailyLimit > 500) throw new DotmailError('BAD_ACCOUNT_CONFIG', `${id}: limits.dailyLimit must be an integer from 1 to 500`)
   if (!Number.isInteger(limits.minSpacingMs) || limits.minSpacingMs < 0 || limits.minSpacingMs > 86400000) throw new DotmailError('BAD_ACCOUNT_CONFIG', `${id}: limits.minSpacingMs must be an integer from 0 to 86400000`)
-  return { id, email, name: raw.name ?? '', login: raw.login, passwordRef: raw.passwordRef, smtp, imap, limits }
+  // An unsubscribe address is displayed to every recipient, so it must be a
+  // real mailbox and never something with whitespace or a line break in it.
+  let unsubscribeMailbox
+  if (raw.unsubscribeMailbox !== undefined && raw.unsubscribeMailbox !== '') {
+    try { unsubscribeMailbox = normalizeEmail(raw.unsubscribeMailbox) } catch {
+      throw new DotmailError('BAD_ACCOUNT_CONFIG', `${id}: unsubscribeMailbox must be a plain email address`)
+    }
+  }
+  return {
+    id, email, name: raw.name ?? '', login: raw.login, passwordRef: raw.passwordRef, smtp, imap, limits,
+    ...(unsubscribeMailbox ? { unsubscribeMailbox } : {}),
+  }
 }
 
 /** Renders a compact device-visible preview; never includes credentials. */

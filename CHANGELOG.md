@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.9 — 2026-12-21
+
+A letter that bounced still said 「已发送」, a newsletter written only in HTML arrived blank, and 抄送我 covered replies but not outreach.
+
+- **退信被读回来了**（RFC 3464）：`multipart/report` 里的 `Final-Recipient`/`Status`/`Action` 决定这封是永久失败（`5.x.x`）还是临时延迟（`4.x.x`），并用内嵌的 `message/rfc822` 找回我们自己的 `Message-ID`，从而定位到具体哪一封、哪个活动。永久失败把该封转为 `bounced`、写 `lastError`，并取消它尚未发出的跟进信；临时延迟只记录，状态仍可投递。**不自动加黑**：邮箱满了和地址写错长得一样，误封真人比一次可见的失败更糟。
+- **纯 HTML 来信不再变成空白**：解析时把 HTML 转成文本（`maxHtmlLengthToParse` 512 KB），确实没有可读正文时明确标 `no_text_body`/`empty_body`，而不是让助手对着一封空信回信。
+- **回信可以带附件**：面板回信复用了活动那条已校验的附件路径；上传过期或缺失直接报 `INVALID_ATTACHMENT`，不会发出一封「提到了附件但没有附件」的信。
+- **不能屏蔽主人自己**：`suppress` 对主人地址抛 `OWNER_SUPPRESSED`（否则每一次回信都会被静默吞掉，面板却看起来一切正常）；批量粘贴时单个主人地址只记入 `refused`，不连累其余条目。
+- **抄送口径拆成两条**：回信沿用助手级 `ccOwner`；活动群发新增活动级 `policy.ccOwner`（默认 `false`，只接受显式布尔值）。批量邀请默认不抄送，因为「Sent」里本来就有副本。
+- **已发送副本**：回信与活动发送成功后 APPEND 到 `Sent`/`Sent Items`/`Sent Messages`/`INBOX.Sent`；失败只记 `sent_copy_skipped`/`sent_copy_failed` 审计，不改变投递结果。
+- **退订头**：账号新增 `unsubscribeMailbox` 配置项（面板账号表单暂未暴露，走配置文件）。填了才输出 `List-Unsubscribe: <mailto:…?subject=unsubscribe>`，不填就不发这个头——承诺一个没人读的邮箱比不发更糟。填错地址会在挂载时以 `BAD_ACCOUNT_CONFIG` 失败，而不是静默生成一个畸形头。
+- 测试：139 pass（新增 `test/regressions-0.5.test.js` 8 项，覆盖 HTML 正文、永久/临时退信、回信附件、主人屏蔽、主人不可作收件人、活动抄送、退订头）。
+
 ## 0.4.8 — 2026-12-20
 
 _0.3.12–0.4.7 shipped with their notes in the commit messages; this file resumes here._

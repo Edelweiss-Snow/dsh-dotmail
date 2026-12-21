@@ -12,6 +12,15 @@ const MAX_RETRIES = 3
 // Dotmail stamps every outgoing message with a disclosure the model cannot
 // edit. Ours is equally fixed; only whether it appears is configurable.
 const DISCLOSURE = '本邮件由 AI 助手自动处理并发送。'
+// Reply bodies are assembled inline, but campaign templates render per
+// recipient and are stored as drafts. Centralising the append keeps the two
+// paths from drifting: a copy already carrying the line is never doubled.
+function campaignDisclosure(body, enabled) {
+  if (!enabled) return body
+  const trimmed = String(body ?? '').replace(/\s+$/, '')
+  if (trimmed.includes(DISCLOSURE)) return trimmed
+  return `${trimmed}\n\n${DISCLOSURE}`
+}
 // A cc hand-off answers the whole thread. Beyond this many people one answer
 // has become a broadcast, so it falls back to the owner alone.
 const HANDOFF_MAX_RECIPIENTS = 8
@@ -38,7 +47,7 @@ function normalizeTrustedSenders(raw) {
 function normalizePolicy(input) {
   if (input === undefined || input === null) input = {}
   if (typeof input !== 'object' || Array.isArray(input)) fail('INVALID_POLICY', 'policy must be an object')
-  const allowed = new Set(['approvalMode', 'dailyLimit', 'maxPerRun', 'minSpacingMs', 'followUp'])
+  const allowed = new Set(['approvalMode', 'dailyLimit', 'maxPerRun', 'minSpacingMs', 'followUp', 'ccOwner'])
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) fail('INVALID_POLICY', `Unknown policy field: ${key}`)
   }
@@ -47,7 +56,15 @@ function normalizePolicy(input) {
     dailyLimit: input.dailyLimit ?? 20,
     maxPerRun: input.maxPerRun ?? 5,
     minSpacingMs: input.minSpacingMs ?? 30000,
+    // Outreach goes to many people at once, so a copy for the owner is opt-in
+    // per campaign: a four-person invitation batch would otherwise fill the
+    // owner's inbox with copies of letters they already approved and can see
+    // in their Sent folder.
+    ccOwner: input.ccOwner === true,
     followUp: null,
+  }
+  if (typeof input.ccOwner !== 'undefined' && typeof input.ccOwner !== 'boolean') {
+    fail('INVALID_POLICY', 'ccOwner must be true or false')
   }
   if (!['per_message', 'batch'].includes(policy.approvalMode)) {
     fail('INVALID_POLICY', 'approvalMode must be per_message (default) or batch')
@@ -343,6 +360,30 @@ export class DotmailEngine {
     return 'closed'
   }
 
+  /**
+   * The owner's copy of an outreach message. Replies always copy the owner
+   * when the assistant is configured that way, but a campaign writes to many
+   * people at once: copying every letter would bury the owner in mail they
+   * already approved, so a campaign must ask for the copy explicitly.
+   */
+  #ownerCopyFor(campaign, account, recipient) {
+    if (!campaign.policy.ccOwner) return []
+    const owner = normalizeAccountEmail(account.email)
+    if (owner.toLowerCase() === String(recipient).toLowerCase()) return []
+    return [owner]
+  }
+
+  /**
+   * RFC 2369 opt-out for bulk mail. Mail sent to one person at a time is not
+   * bulk and must not carry an unsubscribe header, so campaigns only get one
+   * when the account has an explicit mailbox to collect requests.
+   */
+  #unsubscribeHeader(accountId, account) {
+    const box = normalizeMaybe(account.unsubscribeMailbox ?? '')
+    if (!box) return null
+    return `<mailto:${box}?subject=unsubscribe>`
+  }
+
   #summary(campaign) {
     const counts = {}
     for (const m of campaign.messages) counts[m.status] = (counts[m.status] ?? 0) + 1
@@ -563,6 +604,7 @@ export class DotmailEngine {
       }
       if (campaign.messages.length + recipients.length > 2000) fail('CAMPAIGN_LIMIT', 'A campaign holds at most 2000 messages')
       const account = await this.#account(campaign.accountId)
+      const settings = this.assistantFor(campaign.accountId)
       const domain = account.email.split('@')[1]
       const prepared = []
       const seen = new Set()
@@ -586,10 +628,16 @@ export class DotmailEngine {
         const body = render(campaign.body, vars, 'body')
         if (!subject) fail('EMPTY_RENDER', 'Rendered subject is empty')
         if (!body) fail('EMPTY_RENDER', 'Rendered body is empty')
+        // A campaign the assistant wrote is still the assistant speaking. The
+        // disclosure belongs in the letter itself, exactly as it does in a
+        // reply, and it is appended after rendering so {{variables}} cannot
+        // remove it. `body` stays the LITERAL body template in the record so a
+        // re-render does not stack a second copy.
+        const disclosedBody = campaignDisclosure(body, settings.disclosure)
         // Per-recipient rendering can expand user data up to 2000 chars per
         // variable. Reject oversize renders instead of letting one recipient
         // make another recipient's approval preview lie about its scope.
-        if (subject.length > 300 || body.length > MESSAGE_LIMIT) fail('RENDER_TOO_LONG', 'Rendered subject or body exceeds the message size limit')
+        if (subject.length > 300 || disclosedBody.length > MESSAGE_LIMIT) fail('RENDER_TOO_LONG', 'Rendered subject or body exceeds the message size limit')
         if (campaign.policy.followUp && subject.length > 300) fail('RENDER_TOO_LONG', 'Rendered follow-up subject exceeds 300 characters')
         if (campaign.policy.followUp) {
           const f = campaign.policy.followUp
@@ -610,14 +658,17 @@ export class DotmailEngine {
           messageId: `<dotmail.${id}@${domain}>`, createdAt: this.clock(),
           dueAt: null, inReplyTo: null, references: [],
         }
-        prepared.push({ ...base, kind: 'initial', dueAt: base.createdAt })
+        // `body` above is the template result before disclosure. The stored
+        // draft carries what will actually leave, so the approval preview, the
+        // digest and the SMTP payload cannot disagree.
+        prepared.push({ ...base, kind: 'initial', dueAt: base.createdAt, body: disclosedBody })
         if (campaign.policy.followUp) {
           const f = campaign.policy.followUp
           const fid = newId('msg')
           prepared.push({
             ...base, id: fid, kind: 'followup', parentId: id, dueAt: null,
             subject: render(f.subject, vars, 'followUp.subject', true),
-            body: render(f.body, vars, 'followUp.body'),
+            body: campaignDisclosure(render(f.body, vars, 'followUp.body'), settings.disclosure),
             messageId: `<dotmail.${fid}@${domain}>`,
             inReplyTo: base.messageId, references: [base.messageId],
           })
@@ -824,6 +875,7 @@ export class DotmailEngine {
     const added = []
     const invalid = []
     const already = []
+    const refused = []
     const seen = new Set()
     for (const email of wanted) {
       let normalized
@@ -831,16 +883,29 @@ export class DotmailEngine {
       if (seen.has(normalized)) { already.push(normalized); continue }
       seen.add(normalized)
       if (this.#state.suppressed?.[accountId]?.[normalized]) { already.push(normalized); continue }
-      await this.suppress({ accountId, email: normalized, reason })
+      // One protected address must not discard the rest of a pasted list, so
+      // the refusal is reported per entry instead of aborting the batch.
+      try {
+        await this.suppress({ accountId, email: normalized, reason })
+      } catch (error) {
+        if (error?.code === 'OWNER_SUPPRESSED') { refused.push(normalized); continue }
+        throw error
+      }
       added.push(normalized)
     }
-    return { added, already, invalid }
+    return { added, already, invalid, refused }
   }
 
   async suppress({ accountId, email, reason = 'manual' }) {
     return this.#serial(async () => {
-      await this.#account(accountId)
+      const account = await this.#account(accountId)
       const normalized = normalizeEmail(email)
+      // Blocking the owner silences every answer the assistant would write, and
+      // the panel would still look healthy. Refuse it with a reason the user
+      // can act on instead of failing silently later in the inbox.
+      if (this.#isOwner(account, normalized)) {
+        fail('OWNER_SUPPRESSED', 'This address belongs to the mailbox owner; blocking it would stop every answer')
+      }
       this.#state.suppressed[accountId] ??= {}
       this.#state.suppressed[accountId][normalized] = { reason: oneLine(reason).slice(0, 120), at: new Date(this.clock()).toISOString() }
       let cancelled = 0
@@ -967,20 +1032,31 @@ export class DotmailEngine {
       this.#audit('send_attempt', { campaignId: campaign.id, messageId: m.id, kind: m.kind, recipient: m.email, attempt: m.attempts })
       this.#commit()
       try {
+        // "Cc me on everything the assistant sends" was only honoured on
+        // replies, so outreach left the owner with no record in their own
+        // mailbox. The same setting now covers campaigns.
+        const ownerCopy = this.#ownerCopyFor(campaign, account, m.email)
+        const unsubscribe = this.#unsubscribeHeader(campaign.accountId, account)
         const info = await this.smtp.send({
           account, password: account.password,
           message: {
             to: m.email, subject: m.subject, body: m.body, messageId: m.messageId,
             inReplyTo: m.inReplyTo ?? null, references: m.references ?? [], campaignId: campaign.id,
             attachments: outgoing,
+            ...(ownerCopy.length ? { cc: ownerCopy } : {}),
+            ...(unsubscribe ? { listUnsubscribe: unsubscribe } : {}),
           },
         })
         const accepted = addressList(info?.accepted)
         const rejected = addressList(info?.rejected)
-        // Confirm the intended recipient only when the reply is unambiguous:
-        // it is the sole accepted envelope recipient and nothing was rejected.
-        // Extras or a simultaneous rejection mean mixed/partial handoff.
-        const cleanAcceptance = accepted.length === 1 && rejected.length === 0 && accepted[0] === m.email
+        // Confirm the intended recipient only when nothing was rejected and
+        // every accepted address is one we meant to reach. A relay that adds a
+        // recipient is never confirmation; a server that omits the owner's cc
+        // from its reply is not a reason to doubt the delivery itself.
+        const expected = [m.email, ...ownerCopy]
+        const cleanAcceptance = isAccepted(accepted, m.email)
+          && rejected.length === 0
+          && accepted.every(address => expected.some(x => x.toLowerCase() === address.toLowerCase()))
         if (cleanAcceptance) {
           const doneAt = this.clock()
           m.status = 'sent'; m.sentAt = doneAt; m.smtpResponse = String(info.response ?? '').slice(0, 300)
@@ -1000,6 +1076,11 @@ export class DotmailEngine {
           this.#audit('smtp_accepted', { campaignId: campaign.id, messageId: m.id, kind: m.kind, recipient: m.email })
           result.sent.push({ id: m.id, to: m.email, kind: m.kind, messageId: actual })
           sentThisRun += 1
+          // SMTP says nothing about the user's own mailbox, so a copy is
+          // appended to Sent. A failure here changes no delivery outcome and is
+          // reported, never retried as a send.
+          const copy = await this.#appendSentCopy({ account, message: { to: m.email, ...(ownerCopy.length ? { cc: ownerCopy } : {}) , subject: m.subject, body: m.body, messageId: actual, inReplyTo: m.inReplyTo ?? null, references: m.references ?? [], campaignId: campaign.id, attachments: outgoing } })
+          if (copy) m.sentCopy = copy
         } else if (accepted.length > 0 && (isAccepted(accepted, m.email) || isAccepted(rejected, m.email))) {
           // SMTP 4xx is not always an atomic rejection: the server may already
           // have accepted another recipient while refusing this one. With a
@@ -1137,7 +1218,7 @@ export class DotmailEngine {
           results.push({ accountId: id, baseline: true, reset: Boolean(res.reset), replies: [], note: 'Cursor initialized; only new mail from now on is processed.' })
           continue
         }
-        const out = { accountId: id, baseline: false, received: 0, matched: 0, autoIgnored: 0, unmatched: 0, skipped: 0, unsubscribed: [], replies: [], tasks: [], autoReplied: [], autoSkipped: [], awaitingApproval: [], drafted: [], hasMore: Boolean(res.hasMore) }
+        const out = { accountId: id, baseline: false, received: 0, matched: 0, autoIgnored: 0, unmatched: 0, skipped: 0, unsubscribed: [], bounces: [], replies: [], tasks: [], autoReplied: [], autoSkipped: [], awaitingApproval: [], drafted: [], hasMore: Boolean(res.hasMore) }
         const newTasks = []
         let cursorUid = before?.uidValidity === uidValidity ? before.lastUid : 0
         for (const m of res.messages) {
@@ -1163,6 +1244,16 @@ export class DotmailEngine {
           const from = Array.isArray(m.from) ? m.from : []
           const senderEmail = normalizeMaybe(from[0]?.address)
           if (from.length !== 1 || !senderEmail || senderEmail === normalizeAccountEmail(account.email)) { out.unmatched += 1; processKey(); continue }
+          // A bounce is not correspondence. It used to be discarded as
+          // machine-generated mail, so a campaign whose recipients did not
+          // exist stayed "sent" forever. Handled before that filter.
+          if (m.deliveryStatus) {
+            const dsn = this.#applyDeliveryStatus({ account, m, senderEmail })
+            out.bounces ??= []
+            if (dsn) out.bounces.push(dsn)
+            else out.autoIgnored += 1
+            processKey(); continue
+          }
           if ((m.autoSubmitted && m.autoSubmitted.toLowerCase() !== 'no') || m.autoReply || /auto[_-]?repl(y|ied)|auto[_-]?respond/i.test(m.autoSubmitted ?? '')) {
             out.autoIgnored += 1; processKey(); continue
           }
@@ -1640,7 +1731,20 @@ export class DotmailEngine {
     return this.#serial(() => this.#replyToTaskLocked(input))
   }
 
-  async #replyToTaskLocked({ taskId, body, subject } = {}) {
+  /** Resolve staged uploads into verified paths for one reply. */
+  #replyAttachments(attachmentIds) {
+    if (attachmentIds === undefined) return []
+    if (!Array.isArray(attachmentIds)) fail('INVALID_ATTACHMENT', 'attachmentIds must be an array')
+    if (attachmentIds.length > MAX_FILES) fail('ATTACHMENT_LIMIT', `A reply can carry at most ${MAX_FILES} attachments`)
+    const store = attachmentIds.length ? this.#requireAttachmentStore() : null
+    return attachmentIds.map(uploadId => {
+      const staged = this.#state.uploads?.[uploadId]
+      if (!staged) fail('INVALID_ATTACHMENT', 'An attachment expired or was removed; add it again')
+      return { filename: staged.filename, path: store.verify(staged) }
+    })
+  }
+
+  async #replyToTaskLocked({ taskId, body, subject, attachmentIds } = {}) {
     {
       const task = this.#state.tasks?.[taskId]
       if (!task) fail('TASK_NOT_FOUND', `Unknown task: ${taskId}`)
@@ -1650,6 +1754,10 @@ export class DotmailEngine {
       if (!account.password) fail('ACCOUNT_UNAVAILABLE', 'This mailbox has no stored password')
       if (this.#isSuppressed(task.accountId, task.from)) fail('SUPPRESSED', 'This sender opted out of further mail')
       const replyBody = text(body, 'body', { max: MESSAGE_LIMIT })
+      // A reply carries the same staged uploads a campaign does. They are
+      // resolved before sending so an expired file fails the call instead of
+      // leaving the message delivered without the document it refers to.
+      const outgoing = this.#replyAttachments(attachmentIds)
       const settings = this.assistantFor(task.accountId)
       const replySubject = subject === undefined || subject === ''
         ? (task.subject.toLowerCase().startsWith('re:') ? task.subject : `Re: ${task.subject}`).slice(0, 300)
@@ -1669,6 +1777,7 @@ export class DotmailEngine {
         inReplyTo: task.messageId ?? null,
         references: [task.messageId, ...(task.references ?? [])].filter(Boolean),
         campaignId: `task:${task.id}`,
+        ...(outgoing.length ? { attachments: outgoing } : {}),
       }
       const info = await this.smtp.send({ account, password: account.password, message })
       const accepted = addressList(info?.accepted)
@@ -1694,10 +1803,82 @@ export class DotmailEngine {
         handoff: recipients.kind, ...(recipients.cc.length ? { cc: recipients.cc.join(', ') } : {}),
       })
       this.#commit()
-      return { id: task.id, to: recipients.to, cc: recipients.cc, handoff: recipients.kind, subject: replySubject, messageId: task.replyMessageId }
+      // A reply is mail the user sent; it belongs in their Sent folder too.
+      const copy = await this.#appendSentCopy({ account, message: { ...message, messageId: task.replyMessageId } })
+      return {
+        id: task.id, to: recipients.to, cc: recipients.cc, handoff: recipients.kind, subject: replySubject,
+        messageId: task.replyMessageId,
+        ...(outgoing.length ? { attachments: outgoing.map(a => a.filename) } : {}),
+        ...(copy ? { sentCopy: copy } : {}),
+      }
     }
   }
 
+  /**
+   * Append an already-sent message to the mailbox's Sent folder.
+   *
+   * Best effort by design: the mail is gone the moment SMTP accepted it, so a
+   * missing copy is reported and never turned into a failed send (which would
+   * make the campaign retry something already delivered).
+   */
+  async #appendSentCopy({ account, message }) {
+    if (typeof this.inbox?.appendSent !== 'function') return null
+    if (!account.password) return null
+    try {
+      const result = await this.inbox.appendSent({ account, password: account.password, message })
+      if (!result?.appended) {
+        this.#audit('sent_copy_skipped', { accountId: account.id, reason: String(result?.reason ?? '').slice(0, 120) })
+        return { appended: false }
+      }
+      return { appended: true, mailbox: result.mailbox ?? '' }
+    } catch (error) {
+      this.#audit('sent_copy_failed', { accountId: account.id, code: String(error?.code ?? 'IMAP_ERROR').slice(0, 60) })
+      return { appended: false }
+    }
+  }
+
+  /**
+   * Record a bounce against the message it reports on.
+   *
+   * Only `5.x.x` (or an explicit `failed` action) closes the message: a `4.x.x`
+   * defer tells the server to keep trying, and treating it as failure would
+   * cancel a campaign the recipient may still receive. The address is NOT
+   * suppressed automatically — a full mailbox and a wrong spelling look alike,
+   * and silently blocking a real person is worse than one visible failure.
+   */
+  #applyDeliveryStatus({ account, m, senderEmail }) {
+    const dsn = m.deliveryStatus
+    const address = normalizeMaybe(dsn.recipient) || ''
+    const originalId = normalizeMessageId(dsn.originalMessageId)
+    const index = originalId ? this.#state.sentIndex[originalId] : null
+    const campaign = index ? this.#state.campaigns[index.campaignId] : null
+    const target = campaign?.messages.find(x => x.id === index.messageId)
+    this.#audit('bounce_received', {
+      accountId: account.id, from: senderEmail, recipient: address.slice(0, 200),
+      status: dsn.status, permanent: dsn.permanent, matched: Boolean(target),
+    })
+    if (!target) return { matched: false, recipient: address, status: dsn.status, permanent: dsn.permanent }
+    target.bounce = {
+      at: this.clock(), status: dsn.status ?? null, diagnostic: (dsn.diagnostic ?? '').slice(0, 300),
+      permanent: dsn.permanent, reportedFor: address.slice(0, 200),
+    }
+    if (dsn.permanent && ['sent', 'uncertain'].includes(target.status)) {
+      target.status = 'bounced'
+      target.lastError = `bounced ${dsn.status ?? ''}`.trim()
+      // A follow-up to a dead address would be a second bounce.
+      if (campaign.policy.followUp) {
+        for (const f of campaign.messages) {
+          if (f.kind === 'followup' && f.parentId === target.id && ['draft', 'approved', 'retryable'].includes(f.status)) {
+            f.status = 'cancelled'; f.cancelReason = 'recipient_bounced'
+          }
+        }
+      }
+      this.#audit('bounce_permanent', { campaignId: campaign.id, messageId: target.id, status: dsn.status })
+    }
+    campaign.updatedAt = new Date(this.clock()).toISOString()
+    this.#commit()
+    return { matched: true, campaignId: campaign.id, messageId: target.id, recipient: address, status: dsn.status, permanent: dsn.permanent }
+  }
 
   /** Turn an inbound message into an inbox task (the Dotmail "email it a task" path). */
   #recordTask({ account, m, senderEmail }) {
@@ -1716,6 +1897,10 @@ export class DotmailEngine {
       // thread context, never as authorization.
       quoted: splitQuoted(typeof m.text === 'string' ? m.text : '').quoted.slice(0, 1500),
       automatedHints: oneLine(m.automatedHints ?? '').slice(0, 300),
+      // Why a body can be empty: an HTML-only letter used to arrive blank with
+      // no explanation, and the assistant answered nothing. The reason is
+      // shown to whoever picks the message up.
+      ...(m.bodyNote ? { bodyNote: m.bodyNote } : {}),
       messageId: normalizeMessageId(m.messageId),
       // Needed to re-open exactly this message later and read its attachments.
       uid: Number.isInteger(m.uid) ? m.uid : null,

@@ -90,7 +90,9 @@ test('every panel route works against the real engine, not a stub', async () => 
   assert.equal(ticket.status, 200, ticket.json?.error?.message)
   assert.equal(ticket.json.data.preview.length, 1)
   assert.equal(ticket.json.data.preview[0].to, 'alice@example.test')
-  assert.equal(ticket.json.data.preview[0].body, '你好 Alice，这是一封测试。')
+  // Outreach drafts carry the same fixed AI disclosure as replies, so the
+  // approved preview, the digest and the SMTP payload all show the real body.
+  assert.equal(ticket.json.data.preview[0].body, '你好 Alice，这是一封测试。\n\n本邮件由 AI 助手自动处理并发送。')
   const { digest } = ticket.json.data
   assert.ok(digest)
 

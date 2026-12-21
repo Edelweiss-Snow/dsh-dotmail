@@ -9,6 +9,15 @@ import { DotmailError, oneLine } from './util.js'
  * the approval/scheduling state machine can be tested without a network.
  */
 
+// A newsletter written only in HTML used to arrive with an empty body, so the
+// assistant answered nothing. Converting HTML to text costs memory, so the
+// markup is capped: past that the parser reports the truncation instead.
+const MAX_HTML_BYTES = 512 * 1024
+const PARSE_OPTIONS = {
+  skipTextToHtml: true,
+  maxHtmlLengthToParse: MAX_HTML_BYTES,
+}
+
 function smtpOptions(account) {
   const smtp = account.smtp
   return {
@@ -60,32 +69,15 @@ export class SmtpTransport {
   async send({ account, password, message }) {
     const transport = nodemailer.createTransport(smtpOptions({ ...account, _password: password }))
     try {
-      const info = await transport.sendMail({
-        from: account.name ? { name: oneLine(account.name), address: account.email } : account.email,
-        to: message.to,
-        // A reply copy to the owner is built by the engine; dropping it here
-        // would silently break "cc me on every answer".
-        ...(Array.isArray(message.cc) && message.cc.length ? { cc: message.cc } : {}),
-        subject: message.subject,
-        text: message.body,
-        messageId: message.messageId,
-        inReplyTo: message.inReplyTo ?? undefined,
-        references: message.references?.length ? message.references : undefined,
-        // Paths were re-hashed by the engine immediately before this call; the
-        // approval digest binds filename + size + SHA-256, not the path.
-        ...(message.attachments?.length
-          ? { attachments: message.attachments.map(a => ({ filename: a.filename, path: a.path })) }
-          : {}),
-        headers: {
-          'X-DSH-Dotmail-Campaign': message.campaignId,
-          'Auto-Submitted': 'no',
-        },
-      })
+      const info = await transport.sendMail(messageSpec(account, message))
       return {
         accepted: Array.isArray(info.accepted) ? info.accepted.map(String) : [],
         rejected: Array.isArray(info.rejected) ? info.rejected.map(String) : [],
         response: String(info.response ?? '').slice(0, 1000),
         messageId: info.messageId ?? message.messageId,
+        // RFC 3461: the server only promises bounces when NOTIFY was requested.
+        // Keeping the envelope recipients lets the engine match a DSN later.
+        envelopeTo: Array.isArray(info.envelope?.to) ? info.envelope.to.map(String) : [],
       }
     } catch (error) {
       // Do not pass the raw SMTP exchange or transport object back to the model.
@@ -93,6 +85,45 @@ export class SmtpTransport {
     } finally {
       transport.close()
     }
+  }
+}
+
+/**
+ * One nodemailer message object, shared by the SMTP send and the IMAP copy.
+ *
+ * A copy that differs from what left the server is worse than no copy: the
+ * "Sent" folder would hold a message the recipient never got. So both paths
+ * build their content here, and the raw bytes for IMAP APPEND come from the
+ * same stream nodemailer uses.
+ */
+function messageSpec(account, message) {
+  return {
+    from: account.name ? { name: oneLine(account.name), address: account.email } : account.email,
+    to: message.to,
+    // A reply copy to the owner is built by the engine; dropping it here
+    // would silently break "cc me on every answer".
+    ...(Array.isArray(message.cc) && message.cc.length ? { cc: message.cc } : {}),
+    subject: message.subject,
+    text: message.body,
+    // Without an HTML part newlines collapse in some preview panes. Both
+    // alternatives describe the same approved body; text stays authoritative.
+    ...(message.bodyHtml ? { html: message.bodyHtml } : {}),
+    messageId: message.messageId,
+    inReplyTo: message.inReplyTo ?? undefined,
+    references: message.references?.length ? message.references : undefined,
+    // Paths were re-hashed by the engine immediately before this call; the
+    // approval digest binds filename + size + SHA-256, not the path.
+    ...(message.attachments?.length
+      ? { attachments: message.attachments.map(a => ({ filename: a.filename, path: a.path })) }
+      : {}),
+    headers: {
+      'X-DSH-Dotmail-Campaign': message.campaignId,
+      'Auto-Submitted': 'no',
+      // Bulk mail must offer a way out in the client itself. The mailbox
+      // address is the fallback when no per-campaign opt-out exists.
+      ...(message.listUnsubscribe ? { 'List-Unsubscribe': message.listUnsubscribe } : {}),
+      ...(message.listUnsubscribePost ? { 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' } : {}),
+    },
   }
 }
 
@@ -124,7 +155,7 @@ export class ImapInbox {
       await client.mailboxOpen('INBOX', { readOnly: true })
       let parsed = null
       for await (const raw of client.fetch(String(uid), { source: true }, { uid: true })) {
-        if (raw.source) parsed = await simpleParser(raw.source, { skipHtmlToText: true, skipTextToHtml: true, maxHtmlLengthToParse: 1 })
+        if (raw.source) parsed = await simpleParser(raw.source, PARSE_OPTIONS)
       }
       if (!parsed) throw new DotmailError('ATTACHMENT_MISSING', 'That message is no longer in the mailbox')
       const all = Array.isArray(parsed.attachments) ? parsed.attachments : []
@@ -146,6 +177,40 @@ export class ImapInbox {
     } catch (error) {
       if (error?.code === 'ATTACHMENT_MISSING') throw error
       throw safeImapError(error, 'IMAP attachment read failed')
+    } finally {
+      try { await client.logout() } catch { /* connection may already be closed */ }
+    }
+  }
+
+  /**
+   * Append an already-sent message to the mailbox's Sent folder.
+   *
+   * SMTP has no idea what the mailbox stored, so without this the user's own
+   * mail client shows nothing they sent through dotmail. The candidate folder
+   * names are the ordinary ones; `\\Sent` flags let the server pick. A missing
+   * Sent folder must never fail a send that already succeeded.
+   */
+  async appendSent({ account, password, message }) {
+    const client = await this.#connect(account, password)
+    try {
+      const raw = messageSpec(account, message)
+      const stream = nodemailer.createTransport({ streamTransport: true, buffer: true, newline: 'unix' })
+      const built = await stream.sendMail(raw)
+      const candidates = [account.sentMailbox, 'Sent', 'Sent Items', 'Sent Messages', 'INBOX.Sent']
+        .filter(x => typeof x === 'string' && x.trim())
+      let lastError
+      for (const path of candidates) {
+        try {
+          await client.append(path, built.message, ['\\Seen'], new Date())
+          return { appended: true, mailbox: path }
+        } catch (error) {
+          lastError = error
+          if (error?.code === 'AUTHENTICATIONFAILED' || error?.code === 'UNAVAILABLE') break
+        }
+      }
+      return { appended: false, reason: oneLine(lastError?.responseText ?? lastError?.message ?? 'no Sent folder').slice(0, 200) }
+    } catch (error) {
+      return { appended: false, reason: oneLine(error?.responseText ?? error?.message ?? 'IMAP append failed').slice(0, 200) }
     } finally {
       try { await client.logout() } catch { /* connection may already be closed */ }
     }
@@ -258,44 +323,12 @@ export class ImapInbox {
           if (raw.uid !== entry.uid || !raw.source) continue
           let parsed
           try {
-            parsed = await simpleParser(raw.source, { skipHtmlToText: true, skipTextToHtml: true, maxHtmlLengthToParse: 1 })
+            parsed = await simpleParser(raw.source, PARSE_OPTIONS)
           } catch {
             messages.push({ uid: entry.uid, skipped: 'unparseable' })
             continue
           }
-          const text = parsed.text && parsed.text.trim() ? parsed.text : ''
-          messages.push({
-            uid: entry.uid,
-            messageId: Array.isArray(parsed.messageId) ? parsed.messageId[0] : parsed.messageId ?? null,
-            inReplyTo: parsed.inReplyTo ?? null,
-            references: parsed.references ?? null,
-            subject: parsed.subject ?? '',
-            from: parsed.from?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
-            fromName: parsed.from?.value?.[0]?.name ?? '',
-            // Attachment metadata only: contents are not fetched into memory, so a
-            // large file cannot exhaust the poll budget. The task view shows what
-            // arrived and asks the human before anything is read further.
-            attachments: Array.isArray(parsed.attachments)
-              ? parsed.attachments.slice(0, 10).map(a => ({ filename: a.filename ?? '', size: a.size ?? 0, contentType: a.contentType ?? '' }))
-              : [],
-            to: parsed.to?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
-            // Cc decides whether this was handed over as a copy ("reply to
-            // everyone on the thread") or straight to the assistant.
-            cc: parsed.cc?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
-            text,
-            date: parsed.date?.toISOString?.() ?? null,
-            autoSubmitted: oneLine(parsed.headers?.get('auto-submitted') ?? ''),
-            // Newsletters and receipts advertise themselves; a reply to one is
-            // never what the owner meant.
-            automatedHints: oneLine([
-              parsed.headers?.get('list-unsubscribe'),
-              parsed.headers?.get('list-id'),
-              parsed.headers?.get('precedence'),
-            ].filter(Boolean).join(' ')).slice(0, 300),
-            autoReply: oneLine(parsed.headers?.get('x-autoreply') ?? parsed.headers?.get('x-autorespond') ?? ''),
-            authenticationResults: oneLine(parsed.headers?.get('authentication-results') ?? '').slice(0, 2000),
-            size: entry.size,
-          })
+          messages.push(messageView({ parsed, uid: entry.uid, size: entry.size }))
           break
         }
       }
@@ -316,4 +349,108 @@ function safeImapError(error, prefix) {
   const err = new Error(`${prefix}: ${oneLine(raw ?? 'IMAP error').slice(0, 500)}`)
   err.code = typeof error?.code === 'string' ? error.code.slice(0, 80) : 'IMAP_ERROR'
   return err
+}
+
+/**
+ * One parsed message, in the shape the engine consumes.
+ *
+ * Extracted from the IMAP loop so the HTML and bounce paths can be tested
+ * against real raw bytes: a newsletter written only in HTML and an RFC 3464
+ * report are exactly the two inputs that used to be silently mis-read.
+ */
+export function messageView({ parsed, uid, size }) {
+  const bodyText = parsed.text && parsed.text.trim() ? parsed.text : ''
+  // An HTML-only letter parsed into an empty body used to reach the assistant
+  // as an explanation-free blank. Keep the parsed text, and say plainly when
+  // there was no readable body at all.
+  const bodyNote = bodyText ? '' : (parsed.attachments?.length ? 'no_text_body' : 'empty_body')
+  return {
+    uid,
+    messageId: Array.isArray(parsed.messageId) ? parsed.messageId[0] : parsed.messageId ?? null,
+    inReplyTo: parsed.inReplyTo ?? null,
+    references: parsed.references ?? null,
+    subject: parsed.subject ?? '',
+    from: parsed.from?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
+    fromName: parsed.from?.value?.[0]?.name ?? '',
+    // Attachment metadata only: contents are not fetched into memory, so a
+    // large file cannot exhaust the poll budget. The task view shows what
+    // arrived and asks the human before anything is read further.
+    attachments: Array.isArray(parsed.attachments)
+      ? parsed.attachments.slice(0, 10).map(a => ({ filename: a.filename ?? '', size: a.size ?? 0, contentType: a.contentType ?? '' }))
+      : [],
+    to: parsed.to?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
+    // Cc decides whether this was handed over as a copy ("reply to everyone on
+    // the thread") or straight to the assistant.
+    cc: parsed.cc?.value?.map(x => ({ address: x.address ?? '', name: x.name ?? '' })) ?? [],
+    text: bodyText,
+    bodyNote,
+    // A delivery-status report is how a server says "this address does not
+    // exist". Without reading it the campaign stays 'sent' forever.
+    deliveryStatus: deliveryStatus(parsed),
+    date: parsed.date?.toISOString?.() ?? null,
+    autoSubmitted: oneLine(parsed.headers?.get('auto-submitted') ?? ''),
+    // Newsletters and receipts advertise themselves; a reply to one is never
+    // what the owner meant.
+    automatedHints: oneLine([
+      parsed.headers?.get('list-unsubscribe'),
+      parsed.headers?.get('list-id'),
+      parsed.headers?.get('precedence'),
+    ].filter(Boolean).join(' ')).slice(0, 300),
+    autoReply: oneLine(parsed.headers?.get('x-autoreply') ?? parsed.headers?.get('x-autorespond') ?? ''),
+    authenticationResults: oneLine(parsed.headers?.get('authentication-results') ?? '').slice(0, 2000),
+    size,
+  }
+}
+
+/** Parse raw RFC 822 bytes exactly as the inbox poll does. Test-visible. */
+export async function parseRaw(raw) {
+  return messageView({ parsed: await simpleParser(raw, PARSE_OPTIONS), uid: 1, size: Buffer.byteLength(raw) })
+}
+
+/**
+ * Recognise an RFC 3464/3461 delivery-status notification.
+ *
+ * Mailparser folds `message/delivery-status` into `text`, so the per-recipient
+ * fields are read from there instead of from an attachment. Only what the
+ * engine needs is returned: which address failed, how permanently, and which
+ * of our messages it was. Anything unrecognised is reported as `null` rather
+ * than guessed, so ordinary mail is never mistaken for a bounce.
+ */
+function deliveryStatus(parsed) {
+  const type = parsed.headers?.get?.('content-type')
+  const mime = typeof type === 'object' ? String(type.value ?? '') : String(type ?? '')
+  const fields = String(parsed.text ?? '')
+  const isReport = /multipart\/report/i.test(mime) && /delivery-status/i.test(mime)
+  const looksLikeReport = isReport || (/^\s*(Final-Recipient|Status|Action):/im.test(fields) && /Reporting-MTA:/i.test(fields))
+  if (!looksLikeReport) return null
+  const pick = name => {
+    const match = fields.match(new RegExp(`^${name}\\s*:\\s*(.+)$`, 'im'))
+    return match ? oneLine(match[1]).slice(0, 300) : ''
+  }
+  const recipientField = pick('Final-Recipient') || pick('Original-Recipient')
+  const recipient = (recipientField.split(';').pop() ?? '').trim().toLowerCase()
+  const status = pick('Status')
+  const action = pick('Action').toLowerCase()
+  const diagnostic = pick('Diagnostic-Code')
+  // `message/rfc822` carries the message we sent; its Message-ID is the only
+  // reliable way back to the campaign the report is about.
+  const inner = (Array.isArray(parsed.attachments) ? parsed.attachments : [])
+    .find(a => /message\/rfc822|message\/global/i.test(String(a.contentType ?? '')))
+  let originalMessageId = ''
+  if (inner?.content) {
+    const raw = String(inner.content)
+    const match = raw.match(/^Message-I[dD]\s*:\s*(<[^>]+>)/m)
+    originalMessageId = match ? match[1] : ''
+  }
+  // 5.x.x is permanent (stop retrying), 4.x.x temporary (the server may still
+  // deliver). Reporting "failed" for a temporary defer would cancel a campaign.
+  const permanent = /^5\./.test(status) || action === 'failed'
+  return {
+    recipient,
+    status: status || null,
+    action: action || null,
+    diagnostic: diagnostic || null,
+    originalMessageId: originalMessageId || null,
+    permanent,
+  }
 }
