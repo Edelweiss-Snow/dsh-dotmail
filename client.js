@@ -9,6 +9,18 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'dotmail'
     const API = '/api/dotmail'
 
+    // The panel and the sidebar dot are two separate slot entries rendered in
+    // different trees, so they cannot share React state. This tiny bus lets the
+    // page report what it already knows (fresh counts after a refresh, and zero
+    // right after the inbox is opened) without the dot making extra requests.
+    const unreadWatchers = new Set()
+    function announceUnread(count) {
+      const value = Number(count) || 0
+      for (const fn of [...unreadWatchers]) {
+        try { fn(value) } catch { /* one bad watcher must not stop the rest */ }
+      }
+    }
+
     const zh = {
       panel: 'Dotmail',
       title: 'Dotmail 邮件助手',
@@ -21,6 +33,7 @@ window.__ModuleLoader__.load({
       tabCompose: '写新邮件',
       tabInbox: '收件箱',
       tabRecent: '最近邮件',
+      unreadDot: '有新邮件',
       recentTitle: '最近邮件',
       recentHelp: '助手收到和发出的每一封。删除只影响这里的记录，已经发出的信收不回来。',
       recentEmpty: '还没有收发记录。',
@@ -40,7 +53,6 @@ window.__ModuleLoader__.load({
       draftOnlyLabel: '这封只写草稿，不要自动发',
       draftFirstLabel: '新来信先写草稿，不直接发出',
       memoryLabel: '回信时参考这件事之前的往来（同一主题，不混别的事）',
-      notifyChatLabel: '有新的来信时在聊天里提醒我（默认关，面板里一样看得到）',
       trustedLabel: '谁算你本人',
       trustedHelp: '这些地址发来的信，助手当成你自己在交代事情。别人的信只是别人来信，不会自动回。每行一个地址。',
       trustedPh: '你自己的其他邮箱，例如 me@qq.com',
@@ -326,9 +338,9 @@ window.__ModuleLoader__.load({
       loading: 'Loading…', refresh: 'Refresh', syncInbox: 'Check now',
       lastCheck: 'Last checked',
       tabOverview: 'Overview', tabCompose: 'Compose', tabInbox: 'Inbox', tabRecent: 'Recent', tabAccounts: 'Mailbox',
+      unreadDot: 'New mail',
       draftFirstLabel: 'Draft new mail first, never send it directly',
       memoryLabel: 'See earlier mail in this same thread when replying',
-      notifyChatLabel: 'Announce new mail in the chat (off by default; the panel always shows it)',
       trustedLabel: 'Which addresses count as you',
       trustedHelp: 'Mail from these addresses is treated as your own instruction. Anyone else\'s mail is only material and is not answered automatically. One address per line.',
       trustedPh: 'Your other mailbox, e.g. me@qq.com',
@@ -573,6 +585,8 @@ window.__ModuleLoader__.load({
       }
       return {
         state: () => request('state'),
+        unread: () => request('unread'),
+        markSeen: body => request('unread/seen', body),
         uploadAttachment: body => request('attachments/upload', body),
         removeAttachment: body => request('attachments/remove', body),
         saveAccount: body => request('accounts/save', body),
@@ -1771,7 +1785,6 @@ window.__ModuleLoader__.load({
         disclosure: current?.disclosure !== false,
         draftFirst: current?.draftFirst === true,
         memory: current?.memory !== false,
-        notifyChat: current?.notifyChat === true,
         ownerEmail: (current?.trustedSenders ?? []).join(', '),
       })
       const [form, setForm] = useState(initial)
@@ -1834,9 +1847,6 @@ window.__ModuleLoader__.load({
           h('label', { className: 'dm-inline' },
             h('input', { type: 'checkbox', checked: form.memory, onChange: e => set({ memory: e.target.checked }) }),
             h('span', null, t('memoryLabel'))),
-          h('label', { className: 'dm-inline' },
-            h('input', { type: 'checkbox', checked: form.notifyChat, onChange: e => set({ notifyChat: e.target.checked }) }),
-            h('span', null, t('notifyChatLabel'))),
           h(Field, { label: t('ownerWhoLabel'), help: t('ownerWhoHelp') },
             h('input', {
               value: form.ownerEmail, placeholder: '1759279542@qq.com', autoComplete: 'email',
@@ -1878,11 +1888,31 @@ window.__ModuleLoader__.load({
 
       const refresh = useCallback(async () => {
         setBusy('load')
-        try { setState(await api.state()); setError('') }
+        try {
+          const next = await api.state()
+          setState(next)
+          // The state snapshot already carries the counts, so the dot learns
+          // them from here rather than polling a second time.
+          if (next?.unread) announceUnread(next.unread.count)
+          setError('')
+        }
         catch (e) { setError(e.message) }
         finally { setBusy('') }
       }, [api])
       useEffect(() => { refresh() }, [refresh])
+
+      // Opening the inbox is the act of looking: clear the sidebar dot then, so
+      // the signal disappears as soon as the mail it pointed at is on screen.
+      useEffect(() => {
+        if (tab !== 'inbox' || !api?.markSeen) return
+        announceUnread(0)
+        // Publish the count the server returned: a dot poll that was in flight
+        // when the inbox opened may still answer with the old number, and
+        // clearing then re-lighting the dot reads as a bug.
+        api.markSeen({})
+          .then(result => { if (result && typeof result.count === 'number') announceUnread(result.count) })
+          .catch(() => { /* the dot clears on the next open */ })
+      }, [tab, api])
 
       const sync = async () => {
         setBusy('sync'); setError('')
@@ -1976,6 +2006,70 @@ window.__ModuleLoader__.load({
         h('circle', { cx: 18.5, cy: 8.5, r: 2.2, fill: 'var(--dsw-alias-brand-primary, #2477e0)' }))
     }
 
+    /**
+     * The red dot at the end of the sidebar row (and on the icon when the
+     * sidebar is collapsed into the rail). It is decoration, not a control:
+     * the row itself is a button, so anything interactive in here would nest
+     * one button inside another, and anything textual would become part of
+     * that button's accessible name. Hence `aria-hidden` on the dot and a
+     * title on the wrapper only.
+     *
+     * It polls a tiny endpoint instead of the full state snapshot: this
+     * component mounts for every DSH session, and pulling accounts, campaigns
+     * and recent mail on a timer to draw one dot is not worth the cost.
+     */
+    function DotmailPanelDot(props) {
+      const api = props.dotmail?.api
+      const t = props.dotmail?.t ?? (key => zh[key] ?? key)
+      const [count, setCount] = useState(props.dotmail?.initialUnread ?? 0)
+      useEffect(() => {
+        if (!api?.unread) return undefined
+        unreadWatchers.add(setCount)
+        let stopped = false
+        let timer = null
+        const poll = async () => {
+          // A visibility change can call poll() while a timer is already
+          // pending; without this the two chains would each keep scheduling,
+          // and the interval would quietly double every time the window is
+          // brought back to the front.
+          if (timer) { clearTimeout(timer); timer = null }
+          try {
+            const result = await api.unread()
+            if (!stopped) {
+              const value = Number(result?.count) || 0
+              setCount(value)
+              announceUnread(value)
+            }
+          } catch { /* a dot is not worth an error banner */ }
+          // A hidden window does not need a dot: skip the next tick and let the
+          // visibility handler restart the chain when the user comes back.
+          if (!stopped && document.visibilityState === 'visible') timer = setTimeout(poll, 60_000)
+        }
+        poll()
+        // Mail can arrive while the window is in the background; check again on
+        // return instead of waiting out the whole interval.
+        const onVisible = () => { if (document.visibilityState === 'visible') poll() }
+        document.addEventListener('visibilitychange', onVisible)
+        return () => {
+          stopped = true
+          unreadWatchers.delete(setCount)
+          if (timer) clearTimeout(timer)
+          document.removeEventListener('visibilitychange', onVisible)
+        }
+      }, [api])
+      if (!count) return null
+      // DSH passes `wide` and owns the placement: inline at the end of an
+      // expanded row, absolutely over the icon's top-right corner in the rail.
+      // The rail is 18px of icon, so a number would either be clipped or push
+      // the icon; there the dot stays a bare point.
+      const wide = props.wide !== false
+      return h('span', {
+        className: `dm-dot${wide ? '' : ' dm-dot-rail'}`,
+        title: t('unreadDot'),
+        'aria-hidden': 'true',
+      }, h('span', { className: 'dm-dot-mark' }, wide ? (count > 99 ? '99+' : String(count)) : ''))
+    }
+
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dotmail: dictionaries')
       const t = ctx.locale.bind(NS)
@@ -1986,6 +2080,12 @@ window.__ModuleLoader__.load({
       ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
         name: 'sidebar.panellist', id: PANEL_ID, order: 20, label: () => t('panel'), locale: NS,
       }, DotmailPanelIcon))
+      // The same slot id as the icon: DSH renders it at the end of the row when
+      // the sidebar is wide, and over the icon's top-right corner in the rail.
+      // One registration covers both, so the dot needs no separate badge slot.
+      ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
+        name: 'sidebar.panellist.trailing', id: PANEL_ID, order: 20, locale: NS, inject,
+      }, DotmailPanelDot))
     }
 
     const inject = ['slots', 'locale']
@@ -2001,6 +2101,7 @@ window.__ModuleLoader__.load({
     module.exports.AccountForm = AccountForm
     module.exports.AccountList = AccountList
     module.exports.CampaignPanel = CampaignPanel
+    module.exports.DotmailPanelDot = DotmailPanelDot
     return module.exports
   },
   meta: () => ({
@@ -2008,6 +2109,10 @@ window.__ModuleLoader__.load({
       'client.css': {
         text: () => `
 .dm-page{box-sizing:border-box;height:100%;overflow:auto;padding:28px clamp(20px,4vw,44px) 64px;background-color:var(--dsw-alias-bg-base);background-image:linear-gradient(var(--dsw-alias-bg-base),var(--dsw-alias-bg-base));color:var(--dsw-alias-label-primary);font:14px/1.55 ui-sans-serif,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.dm-dot{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;pointer-events:none}
+.dm-dot-mark{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:16px;height:16px;padding:0 5px;border-radius:999px;background:var(--dsw-alias-state-error-primary,#e5484d);color:#fff;font:600 10px/16px ui-sans-serif,-apple-system,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+/* Collapsed into the rail there is no room for digits: keep a bare dot. */
+.dm-dot-rail .dm-dot-mark{min-width:8px;width:8px;height:8px;padding:0}
 .dm-page>*{max-width:980px;margin-inline:auto}
 .dm-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:18px}
 .dm-h1{font-size:22px;line-height:1.3;margin:0 0 4px;font-weight:650;letter-spacing:.2px}

@@ -1460,9 +1460,6 @@ export class DotmailEngine {
       // Remembering earlier exchanges with the same person is what makes a
       // reply feel like an assistant rather than a stranger.
       memory: raw.memory === undefined ? true : raw.memory !== false,
-      // Announcing a new letter in the chat is off by default: the panel is
-      // already the mailbox, and a chat that pings on every newsletter is noise.
-      notifyChat: raw.notifyChat === undefined ? false : raw.notifyChat === true,
       updatedAt: raw.updatedAt ?? null,
     }
   }
@@ -1487,7 +1484,6 @@ export class DotmailEngine {
         autoReplyDaily: assistant.autoReplyDaily,
         disclosure: assistant.disclosure,
         memory: assistant.memory,
-        notifyChat: assistant.notifyChat,
         selfIntro: assistant.selfIntro,
       }
     })
@@ -1517,7 +1513,6 @@ export class DotmailEngine {
       if (patch.trustedSenders !== undefined) normalizeTrustedSenders(patch.trustedSenders)
       if (patch.draftFirst !== undefined && typeof patch.draftFirst !== 'boolean') fail('INVALID_INPUT', 'draftFirst must be true or false')
       if (patch.memory !== undefined && typeof patch.memory !== 'boolean') fail('INVALID_INPUT', 'memory must be true or false')
-      if (patch.notifyChat !== undefined && typeof patch.notifyChat !== 'boolean') fail('INVALID_INPUT', 'notifyChat must be true or false')
 
       this.#state.assistants ??= {}
       const current = this.assistantFor(accountId)
@@ -1530,7 +1525,6 @@ export class DotmailEngine {
         autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
         disclosure: patch.disclosure ?? current.disclosure,
         memory: patch.memory ?? current.memory,
-        notifyChat: patch.notifyChat ?? current.notifyChat,
         trustedSenders: patch.trustedSenders === undefined ? current.trustedSenders : normalizeTrustedSenders(patch.trustedSenders),
         updatedAt: new Date(this.clock()).toISOString(),
       }
@@ -2241,6 +2235,57 @@ export class DotmailEngine {
     if (accountId) return map[accountId] ?? null
     const values = Object.values(map).sort()
     return values.length ? values[values.length - 1] : null
+  }
+
+  /**
+   * The red dot on the sidebar entry answers one question only: is there mail
+   * you have not looked at since you last opened the inbox? It is a per-mailbox
+   * watermark rather than a per-letter read receipt, because the panel is the
+   * mailbox: opening the list is "I have seen what is there", and one dot is
+   * enough to say "go and look". Without a watermark every letter ever received
+   * would count, so a fresh install with an existing mailbox would glow forever.
+   */
+  unreadTasks({ accountId } = {}) {
+    const ids = accountId ? [accountId] : this.listAccounts()
+    const seen = this.#state.tasksSeenAt ?? {}
+    const byAccount = {}
+    let count = 0
+    const tasks = Object.values(this.#state.tasks ?? {})
+    for (const id of ids) {
+      const since = seen[id]
+      const unread = tasks.filter(task =>
+        task.accountId === id
+        // `drafted` is a letter the assistant already answered into a draft:
+        // still mail you have not read, still something to go and look at.
+        && (task.status === 'new' || task.status === 'drafted')
+        && (typeof since !== 'number' || task.receivedAt > since))
+      byAccount[id] = unread.length
+      count += unread.length
+    }
+    return { count, byAccount }
+  }
+
+  /**
+   * Move the watermark to now: the inbox list is on screen, so whatever is in
+   * it has been looked at. Panel re-renders happen far more often than a person
+   * actually reads new mail, hence the small quiet period that keeps an idle
+   * screen from rewriting the store on every render.
+   */
+  async markTasksSeen({ accountId } = {}) {
+    return this.#serial(async () => {
+      this.#state.tasksSeenAt ??= {}
+      const ids = accountId ? [accountId] : this.listAccounts()
+      const now = this.clock()
+      let changed = false
+      for (const id of ids) {
+        const previous = this.#state.tasksSeenAt[id]
+        if (typeof previous === 'number' && now - previous < 5000) continue
+        this.#state.tasksSeenAt[id] = now
+        changed = true
+      }
+      if (changed) this.#commit()
+      return this.unreadTasks(accountId ? { accountId } : {})
+    })
   }
 
   listSuppressed({ accountId } = {}) {

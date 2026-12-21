@@ -112,6 +112,13 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
     if (!SAFE_METHODS.has(method) && !MUTATING.has(method)) { res.setHeader('Allow', 'GET, HEAD, POST'); return sendError(res, 405, 'METHOD_NOT_ALLOWED', 'Method not allowed') }
     try {
       if (method === 'GET' || method === 'HEAD') {
+        // A tiny read for the sidebar dot: it renders outside the panel and
+        // must not pull the whole state snapshot (accounts, campaigns, recent
+        // mail) just to know whether to glow.
+        if (route === 'unread') {
+          if (typeof engine.unreadTasks !== 'function') return sendOk(res, { count: 0, byAccount: {} })
+          return sendOk(res, engine.unreadTasks({}))
+        }
         if (route !== 'state') return sendError(res, 404, 'NOT_FOUND', 'Unknown Dotmail API method')
         if (!engine.accountsInfo) return sendError(res, 503, 'DOTMAIL_UNAVAILABLE', 'Dotmail service is not ready')
         const [infos, campaigns, replies, doctor] = await Promise.all([
@@ -146,11 +153,19 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         const data = {
           accounts, campaigns, replies, counts, rules, tasks, messages, blocked, settings,
           assistants, assistant, inboxCheckedAt, doctor, serverNow: new Date().toISOString(),
+          unread: typeof engine.unreadTasks === 'function' ? engine.unreadTasks({}) : { count: 0, byAccount: {} },
           messagesTotal: recent?.total ?? messages.length, messagesHasMore: Boolean(recent?.hasMore),
         }
         return sendOk(res, data)
       }
       const body = await readJson(req, route === 'attachments/upload' ? UPLOAD_BODY_LIMIT : BODY_LIMIT)
+      if (route === 'unread/seen') {
+        if (typeof engine.markTasksSeen !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Unread tracking is not available')
+        if (body.accountId !== undefined && (typeof body.accountId !== 'string' || !body.accountId)) {
+          fail('INVALID_INPUT', 'accountId must be a mailbox id')
+        }
+        return sendOk(res, await engine.markTasksSeen(body.accountId ? { accountId: body.accountId } : {}))
+      }
       if (route === 'accounts/save') {
         const id = body.id === undefined || body.id === null || body.id === '' ? undefined : body.id
         if (id !== undefined && typeof id !== 'string') fail('BAD_ACCOUNT_CONFIG', 'Account id must be a string')
@@ -208,7 +223,7 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (body.accountId !== undefined && typeof engine.updateAssistantSettings === 'function') {
           if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId must be a mailbox id')
           const patch = {}
-          for (const key of ['name', 'selfIntro', 'replyMode', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure', 'draftFirst', 'memory', 'notifyChat', 'trustedSenders']) {
+          for (const key of ['name', 'selfIntro', 'replyMode', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure', 'draftFirst', 'memory', 'trustedSenders']) {
             if (body[key] !== undefined) patch[key] = body[key]
           }
           return sendOk(res, await engine.updateAssistantSettings(body.accountId, patch))

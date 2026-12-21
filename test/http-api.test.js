@@ -210,19 +210,37 @@ test('GET state carries the first recent page plus its match count', async () =>
   assert.equal(state.json.data.messagesHasMore, true)
 })
 
-test('settings/save lets a mailbox turn the chat nudge on and off', async () => {
-  const saved = []
+test('the sidebar dot reads a tiny unread route, and opening the inbox marks it seen', async () => {
+  const seen = []
   const engine = fakeEngine({
-    updateSettings: async () => ({}),
-    updateAssistantSettings: async (accountId, patch) => { saved.push([accountId, patch]); return { accountId, ...patch } },
+    unreadTasks: () => ({ count: 3, byAccount: { work: 3 } }),
+    markTasksSeen: async body => { seen.push(body); return { count: 0, byAccount: { work: 0 } } },
   })
   const handler = createDotmailHttpHandler({ engine })
 
-  const res = await call(handler, {
-    method: 'POST', url: '/api/dotmail/settings/save',
-    body: { accountId: 'work', notifyChat: true },
-    headers: { 'content-type': 'application/json' },
+  const unread = await call(handler, { url: '/api/dotmail/unread' })
+  assert.equal(unread.status, 200, unread.json?.error?.message)
+  assert.deepEqual(unread.json.data, { count: 3, byAccount: { work: 3 } }, 'the dot does not need the whole state')
+
+  const marked = await call(handler, {
+    method: 'POST', url: '/api/dotmail/unread/seen',
+    body: {}, headers: { 'content-type': 'application/json' },
   })
-  assert.equal(res.status, 200, res.json?.error?.message)
-  assert.deepEqual(saved, [['work', { notifyChat: true }]], 'the new switch reaches the assistant settings')
+  assert.equal(marked.status, 200, marked.json?.error?.message)
+  assert.equal(marked.json.data.count, 0)
+  assert.deepEqual(seen, [{}], 'looking at the inbox moves the watermark for every mailbox')
+
+  const bad = await call(handler, {
+    method: 'POST', url: '/api/dotmail/unread/seen',
+    body: { accountId: 7 }, headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(bad.status, 400, 'a non-string mailbox id is refused before it reaches the engine')
+})
+
+test('GET state carries the unread counts so the first paint needs no second request', async () => {
+  const engine = fakeEngine({ unreadTasks: () => ({ count: 2, byAccount: { work: 2 } }) })
+  const handler = createDotmailHttpHandler({ engine })
+  const state = await call(handler, { url: '/api/dotmail/state' })
+  assert.equal(state.status, 200, state.json?.error?.message)
+  assert.deepEqual(state.json.data.unread, { count: 2, byAccount: { work: 2 } })
 })

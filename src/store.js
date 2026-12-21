@@ -21,6 +21,9 @@ function freshState() {
     settings: {},
     rules: {},
     tasks: {},
+    // Per-mailbox watermark for the sidebar dot: the moment the inbox was last
+    // opened. Absent means "never looked", so mail already on disk counts.
+    tasksSeenAt: {},
     // One assistant per mailbox: the identity that answers mail arriving there.
     assistants: {},
     audit: [],

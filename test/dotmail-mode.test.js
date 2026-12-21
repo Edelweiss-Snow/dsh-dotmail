@@ -365,18 +365,42 @@ test('recent messages can be searched, filtered by direction and paged without l
   assert.throws(() => m.engine.listMessages({ direction: 'sideways' }), /direction must be in or out/)
 })
 
-test('the chat nudge is off by default and follows the per-mailbox switch', async () => {
+test('new mail is counted for the sidebar dot instead of being pushed into a chat', async () => {
   const m = makeEngine()
-  // Default: nothing is announced, so a fresh install does not start waking the
-  // conversation on every newsletter.
-  assert.equal(m.engine.assistantFor('test').notifyChat, false)
+  // Nothing arrives, so the dot has nothing to say.
+  assert.deepEqual(m.engine.unreadTasks({}), { count: 0, byAccount: { test: 0 } })
+  // The old chat nudge is gone for good: a letter must never become a turn.
+  assert.equal('notifyChat' in m.engine.assistantFor('test'), false)
 
-  const on = await m.engine.updateAssistantSettings('test', { notifyChat: true })
-  assert.equal(on.notifyChat, true)
-  assert.equal(m.engine.listAssistants().find(x => x.accountId === 'test').notifyChat, true)
+  await withInbound(m, incoming({ uid: 21, subject: '第一封', text: '在吗' }))
+  const first = m.engine.unreadTasks({})
+  assert.equal(first.count, 1)
+  assert.equal(first.byAccount.test, 1)
 
-  const off = await m.engine.updateAssistantSettings('test', { notifyChat: false })
-  assert.equal(off.notifyChat, false)
+  // The watermark is only moved by looking: a second letter counts on top.
+  await m.inbox.messages.push(incoming({ uid: 22, subject: '第二封', text: '再问一句' }))
+  await m.engine.syncInbox({ accountId: 'test' })
+  assert.equal(m.engine.unreadTasks({}).count, 2)
 
-  await assert.rejects(() => m.engine.updateAssistantSettings('test', { notifyChat: 'yes' }), /notifyChat must be true or false/)
+  // Opening the inbox clears it, and mail that already existed is not recounted.
+  await m.engine.markTasksSeen({})
+  assert.equal(m.engine.unreadTasks({}).count, 0)
+  assert.equal(m.engine.unreadTasks({}).byAccount.test, 0)
+
+  // A message the user deliberately set aside no longer asks to be looked at.
+  const task = m.engine.listTasks({})[0]
+  await m.engine.setTaskStatus({ taskId: task.id, status: 'ignored' })
+  assert.equal(m.engine.unreadTasks({}).count, 0)
+})
+
+test('marking mail seen is idempotent and does not rewrite the store on every render', async () => {
+  const m = makeEngine()
+  await withInbound(m, incoming({ uid: 31, text: '一封' }))
+  const seen = await m.engine.markTasksSeen({})
+  assert.equal(seen.count, 0)
+  const stamp = m.store.state.tasksSeenAt.test
+  // A second call inside the quiet period keeps the same watermark, so a
+  // re-rendering panel cannot keep pushing it forward forever.
+  await m.engine.markTasksSeen({})
+  assert.equal(m.store.state.tasksSeenAt.test, stamp)
 })

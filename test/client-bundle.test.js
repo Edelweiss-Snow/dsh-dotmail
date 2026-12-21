@@ -66,13 +66,19 @@ test('client bundle loads through the DSH module loader and registers one panel 
   assert.equal(locales.length, 1)
   assert.equal(locales[0].ns, 'dotmail')
   assert.ok(locales[0].dicts.zh.title.includes('Dotmail'))
-  assert.equal(slots.length, 2)
+  assert.equal(slots.length, 3)
   const main = slots.find(s => s.options.name === 'main')
   const sidebar = slots.find(s => s.options.name === 'sidebar.panellist')
+  const trailing = slots.find(s => s.options.name === 'sidebar.panellist.trailing')
   assert.ok(main, 'registers the main page slot')
   assert.ok(sidebar, 'registers a sidebar entry')
+  assert.ok(trailing, 'registers the red dot at the end of the same sidebar row')
   assert.equal(main.options.key, 'dotmail', 'main slot key must equal the sidebar id')
   assert.equal(sidebar.options.id, 'dotmail')
+  // The trailing slot is matched to the row by id, so it must be the same one:
+  // a different id would leave the dot on no row at all.
+  assert.equal(trailing.options.id, 'dotmail')
+  assert.equal(typeof trailing.component, 'function')
   assert.equal(typeof sidebar.component, 'function')
   assert.equal(main.component, exports.DotmailPage)
 
@@ -338,4 +344,33 @@ test('compose defaults to per-message approval so a new send never starts in bat
   if (hadNavigator) Object.defineProperty(globalThis, 'navigator', hadNavigator)
   else delete globalThis.navigator
   delete globalThis.IS_REACT_ACT_ENVIRONMENT
+})
+
+test('the sidebar dot renders nothing when the inbox is empty and one non-interactive badge otherwise', async () => {
+  const { registrations } = loadClientBundle()
+  const { DotmailPanelDot } = registrations[0].exports
+  const ReactDOMServer = await import('react-dom/server')
+  const t = key => ({ unreadDot: '有新邮件' })[key] ?? key
+
+  const quiet = ReactDOMServer.renderToStaticMarkup(React.createElement(DotmailPanelDot, {
+    dotmail: { t, initialUnread: 0, api: { unread: async () => ({ count: 0 }) } }, wide: true,
+  }))
+  assert.equal(quiet, '', 'no mail means the slot contributes nothing at all')
+
+  const loud = ReactDOMServer.renderToStaticMarkup(React.createElement(DotmailPanelDot, {
+    dotmail: { t, initialUnread: 2, api: { unread: async () => ({ count: 2 }) } }, wide: true,
+  }))
+  assert.match(loud, /dm-dot/)
+  assert.match(loud, />2</, 'the dot says how many are waiting')
+  // The row is already a button: the dot must stay decoration.
+  assert.match(loud, /aria-hidden="true"/)
+  assert.doesNotMatch(loud, /<button|<a\s/, 'no nested control inside the sidebar row button')
+
+  // Collapsed into the rail the slot sits on top of an 18px icon, so the same
+  // count must degrade to a bare point instead of overflowing the icon.
+  const rail = ReactDOMServer.renderToStaticMarkup(React.createElement(DotmailPanelDot, {
+    dotmail: { t, initialUnread: 2, api: { unread: async () => ({ count: 2 }) } }, wide: false,
+  }))
+  assert.match(rail, /dm-dot-rail/)
+  assert.doesNotMatch(rail, />2</, 'the rail shows a point, not a number')
 })
