@@ -404,3 +404,48 @@ test('marking mail seen is idempotent and does not rewrite the store on every re
   await m.engine.markTasksSeen({})
   assert.equal(m.store.state.tasksSeenAt.test, stamp)
 })
+
+test('review mode sends only what you already authorised, and waits otherwise', async () => {
+  const composer = fakeComposer({ body: '好的，我按你说的办。' })
+  const m = makeEngine({ composer })
+  // Dotmail's auto-review: an instruction of yours covering this kind of mail
+  // lets it send; anything else still needs a click.
+  await m.engine.updateSettings({ replyMode: 'review' })
+  await m.engine.saveRule({
+    subjectContains: '预订', instruction: '这类信先应下来，再转告主人确认时间。',
+  })
+
+  const covered = await withInbound(m, incoming({ uid: 71, subject: 'Re: 预订周五', text: '帮我订周五两位' }))
+  assert.equal(covered.autoReplied.length, 1, JSON.stringify(covered))
+  assert.equal(m.smtp.sent.length, 1, 'an instruction that covers this letter allows the send')
+
+  const stranger = await withInbound(m, incoming({ uid: 72, from: [{ address: 'stranger@example.test' }], subject: '在吗', text: '随便问问' }))
+  assert.equal(m.smtp.sent.length, 1, 'nothing more leaves without an authorising instruction')
+  assert.equal(stranger.awaitingApproval.length, 1)
+  assert.equal(stranger.awaitingApproval[0].reason, 'needs_authority')
+  const waiting = m.engine.listTasks({}).find(t => t.from === 'stranger@example.test')
+  assert.equal(waiting.status, 'new', 'the letter is still there for you to answer')
+  assert.equal(waiting.waitingReason, 'needs_authority', 'and it says why it waited')
+})
+
+test('auto mode is unchanged: it answers a stranger without an instruction', async () => {
+  const m = makeEngine({ composer: fakeComposer({ body: '在的。' }) })
+  await m.engine.updateSettings({ replyMode: 'auto' })
+  const out = await withInbound(m, incoming({ uid: 73, from: [{ address: 'stranger@example.test' }], subject: '在吗' }))
+  assert.equal(out.autoReplied.length, 1, JSON.stringify(out))
+  assert.equal(m.smtp.sent.length, 1, 'auto still answers everyone: it is a deliberate, separate mode')
+})
+
+test('replyMode accepts the three values and rejects anything else', async () => {
+  const m = makeEngine()
+  assert.equal(m.engine.settings.replyMode, 'manual')
+  await m.engine.updateSettings({ replyMode: 'review' })
+  assert.equal(m.engine.settings.replyMode, 'review')
+  await m.engine.updateSettings({ replyMode: 'auto' })
+  assert.equal(m.engine.settings.replyMode, 'auto')
+  await assert.rejects(() => m.engine.updateSettings({ replyMode: 'always' }), /replyMode/)
+  // The per-mailbox override stores the same three values.
+  await m.engine.updateAssistantSettings('test', { replyMode: 'review' })
+  assert.equal(m.engine.assistantFor('test').replyMode, 'review')
+  await assert.rejects(() => m.engine.updateAssistantSettings('test', { replyMode: 'nope' }), /replyMode/)
+})

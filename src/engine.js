@@ -26,6 +26,15 @@ function campaignDisclosure(body, enabled) {
 const HANDOFF_MAX_RECIPIENTS = 8
 const TRANSIENT = new Set(['ETIMEDOUT', 'ECONNECTION', 'ECONNRESET', 'ECONNREFUSED', 'ESOCKET', 'EAI_AGAIN', 'ENOTFOUND'])
 const PENDING = new Set(['draft', 'approved', 'retryable', 'sending'])
+/**
+ * How much the assistant may do on its own.
+ *   auto   - answer every real person (our original "answers" mode)
+ *   review - answer only what the owner already authorised, the model Dotmail
+ *            uses: instructions that cover this letter and these recipients
+ *            send without a second look, everything else waits for a human
+ *   manual - everything waits for a human
+ */
+const REPLY_MODES = new Set(['auto', 'review', 'manual'])
 
 /**
  * Newest first, then by id descending. The id is the stable tie-break that lets
@@ -1368,11 +1377,13 @@ export class DotmailEngine {
     const s = this.#state.settings ?? {}
     return {
       permissionMode: ['A', 'B', 'C'].includes(s.permissionMode) ? s.permissionMode : 'B',
-      // Two states, in the assistant's own words: it answers by itself, or
-      // everything waits for you. The old A/B/C values still migrate cleanly.
-      replyMode: s.replyMode === 'auto' || s.replyMode === 'manual'
+      // Three states, in the assistant's own words: it answers by itself,
+      // it answers only what you already authorised (`review`, the model
+      // Dotmail uses), or everything waits for you. The old A/B/C values
+      // still migrate cleanly.
+      replyMode: ['auto', 'review', 'manual'].includes(s.replyMode)
         ? s.replyMode
-        : (s.permissionMode === 'C' ? 'auto' : 'manual'),
+        : (s.permissionMode === 'C' ? 'auto' : s.permissionMode === 'B' ? 'review' : 'manual'),
       ccOwner: s.ccOwner !== false,
       assistantName: typeof s.assistantName === 'string' && s.assistantName.trim() ? oneLine(s.assistantName).slice(0, 60) : 'Dot',
       selfIntro: typeof s.selfIntro === 'string' ? s.selfIntro : '',
@@ -1388,8 +1399,8 @@ export class DotmailEngine {
       if (patch.permissionMode !== undefined && !['A', 'B', 'C'].includes(patch.permissionMode)) {
         fail('INVALID_INPUT', 'permissionMode must be A (always ask), B (rules may auto-reply) or C (auto-reply everything)')
       }
-      if (patch.replyMode !== undefined && !['auto', 'manual'].includes(patch.replyMode)) {
-        fail('INVALID_INPUT', 'replyMode must be auto or manual')
+      if (patch.replyMode !== undefined && !REPLY_MODES.has(patch.replyMode)) {
+        fail('INVALID_INPUT', 'replyMode must be auto, review or manual')
       }
       if (patch.trustedSenders !== undefined) normalizeTrustedSenders(patch.trustedSenders)
       if (patch.draftFirst !== undefined && typeof patch.draftFirst !== 'boolean') fail('INVALID_INPUT', 'draftFirst must be true or false')
@@ -1447,9 +1458,7 @@ export class DotmailEngine {
       name: typeof raw.name === 'string' && raw.name.trim() ? oneLine(raw.name).slice(0, 60) : defaults.assistantName,
       selfIntro: typeof raw.selfIntro === 'string' ? raw.selfIntro : defaults.selfIntro,
       permissionMode: ['A', 'B', 'C'].includes(raw.permissionMode) ? raw.permissionMode : defaults.permissionMode,
-      replyMode: raw.replyMode === 'auto' || raw.replyMode === 'manual'
-        ? raw.replyMode
-        : defaults.replyMode,
+      replyMode: REPLY_MODES.has(raw.replyMode) ? raw.replyMode : defaults.replyMode,
       ccOwner: raw.ccOwner === undefined ? defaults.ccOwner : raw.ccOwner !== false,
       autoReplyDaily: Number.isInteger(raw.autoReplyDaily) ? raw.autoReplyDaily : defaults.autoReplyDaily,
       trustedSenders: Array.isArray(raw.trustedSenders) ? raw.trustedSenders.slice(0, 20) : defaults.trustedSenders,
@@ -1496,8 +1505,8 @@ export class DotmailEngine {
       if (patch.permissionMode !== undefined && !['A', 'B', 'C'].includes(patch.permissionMode)) {
         fail('INVALID_INPUT', 'permissionMode must be A, B or C')
       }
-      if (patch.replyMode !== undefined && !['auto', 'manual'].includes(patch.replyMode)) {
-        fail('INVALID_INPUT', 'replyMode must be auto (the assistant answers) or manual (everything waits for you)')
+      if (patch.replyMode !== undefined && !REPLY_MODES.has(patch.replyMode)) {
+        fail('INVALID_INPUT', 'replyMode must be auto (answer everything), review (answer what you authorised) or manual (everything waits for you)')
       }
       if (patch.name !== undefined && (typeof patch.name !== 'string' || patch.name.length > 60)) {
         fail('INVALID_INPUT', 'name must be a string under 60 characters')
@@ -1956,12 +1965,17 @@ export class DotmailEngine {
     // Two states only: the assistant answers by itself, or nothing leaves
     // without you. A matching instruction shapes *how* it answers, never
     // whether it may.
-    if (settings.replyMode !== 'auto') return { auto: false, reason: 'manual' }
+    if (settings.replyMode === 'manual') return { auto: false, reason: 'manual' }
     // Bulk and machine mail is not a person writing to you: newsletters,
     // receipts, "do not reply" senders. Answering those is how an assistant
     // ends up in a loop with a robot, so they wait for you instead.
     if (looksAutomated(task)) return { auto: false, reason: 'bulk' }
     const rule = this.matchRule({ accountId: account.id, from: task.from, subject: task.subject, text: task.text })
+    // `review` is Dotmail's auto-review: sending without a fresh approval needs
+    // an instruction of yours that covers this letter. No matching instruction
+    // means the letter waits. `auto` is the older "answer everyone" mode and
+    // deliberately skips this check.
+    if (settings.replyMode === 'review' && !rule) return { auto: false, reason: 'needs_authority' }
     if (!this.composer || (typeof this.composer.available === 'function' && !this.composer.available())) {
       return { auto: false, reason: 'no_model' }
     }
