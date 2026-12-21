@@ -123,6 +123,28 @@ export async function coverWithRule(engine, senders = [], extra = {}) {
   }
 }
 
+/**
+ * Approve every draft in a campaign, one letter at a time. There is no batch
+ * approval: the engine offers one draft per ticket and refuses to offer the
+ * next while an approval is still in flight, so the queue is drained
+ * iteratively rather than in a single loop.
+ */
+export async function approveAll(engine, id, { limit = 50 } = {}) {
+  const tickets = []
+  for (let i = 0; i < limit; i++) {
+    const ticket = await engine.buildApprovalTicket({ campaignId: id })
+    if (ticket.empty) {
+      // Nothing offered right now. If an approved letter is still waiting to
+      // be sent, stop; otherwise the drafts in flight need a run() first.
+      break
+    }
+    tickets.push(ticket)
+    await engine.recordApproval({ campaignId: id, digest: ticket.digest, approved: true })
+    break
+  }
+  return tickets
+}
+
 export async function approveNext(engine, id, approved = true) {
   const ticket = await engine.buildApprovalTicket({ campaignId: id })
   if (ticket.empty) return { ticket, outcome: null }

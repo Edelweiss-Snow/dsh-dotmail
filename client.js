@@ -53,12 +53,12 @@ window.__ModuleLoader__.load({
       draftOnlyLabel: '这封只写草稿，不要自动发',
       draftFirstLabel: '新来信先写草稿，不直接发出',
       memoryLabel: '回信时参考这件事之前的往来（同一主题，不混别的事）',
-      trustedLabel: '谁算你本人',
-      trustedHelp: '这些地址发来的信，助手当成你自己在交代事情。别人的信只是别人来信，不会自动回。每行一个地址。',
-      trustedPh: '你自己的其他邮箱，例如 me@qq.com',
       assistantDraft: '助手写好的草稿',
       useDraft: '填进回复框',
       blockedTitle: '阻止名单',
+      unsubAsked: '来信说「退订/stop」，还没拉黑，等你决定',
+      unsubBlock: '拉黑这个地址',
+      unsubKeep: '不拉黑，只当看过',
       blockedAdded: '已阻止',
       blockedAlready: '本来就在名单里',
       blockedInvalid: '格式不对，没加',
@@ -100,10 +100,6 @@ window.__ModuleLoader__.load({
       subject: '主题',
       bodyLabel: '正文',
       bodyHelp: '可用 {{name}}、{{email}} 和自定义变量，例如 {{venue}}。缺变量会直接报错，不会发出空白称呼。',
-      followUp: '多久没回复后提醒一次（填小时；留空则不发提醒）',
-      followUpDays: '提醒间隔（小时）',
-      followUpSubject: '提醒主题',
-      followUpBody: '提醒正文',
       recipientsLabel: '收件人',
       recipientsHelp: '每行一位，格式：邮箱, 名字, 变量1=值, 变量2=值',
       recipientExample: 'alice@example.com, Alice, venue=青禾小馆',
@@ -203,11 +199,6 @@ window.__ModuleLoader__.load({
       removeFile: '移除',
       attachLimit: '一次最多 5 个附件',
       attachTooBig: '超过 10 MB，无法添加',
-      approvalModeTitle: '怎么批准',
-      modePerMessage: '逐封确认（推荐，每封单独批准）',
-      modeBatch: '批量确认（一次最多 4 封，需完整展开核对）',
-      followUpHours: '间隔（小时）',
-      followUpHelp: '可选。初始邮件被对方服务器接受后，如果一直没回信，就发一封提醒。提醒同样需要你单独批准。',
 
       toLabel: '收件人',
       toPlaceholder: '每行一位，例：alice@example.com, Alice',
@@ -327,11 +318,7 @@ window.__ModuleLoader__.load({
       statusReplied: '已回复',
       statusDrafted: '待发送',
       composeHead: '写邮件',
-      modePerMessageShort: '逐封确认',
-      modeBatchShort: '批量确认',
       modePerMessageHint: '每封单独批准',
-      modeBatchHint: '一次批准最多 4 封',
-      moreOptions: '可选：没回复时提醒一次',
       attachApprovedNote: '以下附件会一起发出；批准即锁定这些文件当前的内容。',
     }
     const en = {
@@ -342,9 +329,6 @@ window.__ModuleLoader__.load({
       unreadDot: 'New mail',
       draftFirstLabel: 'Draft new mail first, never send it directly',
       memoryLabel: 'See earlier mail in this same thread when replying',
-      trustedLabel: 'Which addresses count as you',
-      trustedHelp: 'Mail from these addresses is treated as your own instruction. Anyone else\'s mail is only material and is not answered automatically. One address per line.',
-      trustedPh: 'Your other mailbox, e.g. me@qq.com',
       recentTitle: 'Recent emails',
       recentHelp: 'Everything the assistant received and sent. Deleting only removes this record; sent mail cannot be recalled.',
       recentEmpty: 'Nothing yet.',
@@ -364,6 +348,9 @@ window.__ModuleLoader__.load({
       assistantDraft: 'The assistant wrote this draft',
       useDraft: 'Use in the reply box',
       blockedTitle: 'Blocked contacts',
+      unsubAsked: 'asked to opt out ("stop") — not blocked yet, this needs your decision',
+      unsubBlock: 'Block this address',
+      unsubKeep: 'Do not block',
       blockedAdded: 'blocked',
       blockedAlready: 'already blocked',
       blockedInvalid: 'not added (bad format)',
@@ -383,7 +370,6 @@ window.__ModuleLoader__.load({
       accountsHint: 'The password goes to the DSH credential store and is never shown again.',
       composeTitle: 'New send', campaignName: 'Name this send', fromAccount: 'Send from', subject: 'Subject', bodyLabel: 'Body',
       bodyHelp: 'Use {{name}}, {{email}} and your own variables. Missing values are rejected, never blank-filled.',
-      followUp: 'One reminder after (hours, blank = none)', followUpDays: 'Hours', followUpSubject: 'Reminder subject', followUpBody: 'Reminder body',
       recipientsLabel: 'Recipients', recipientsHelp: 'One per line: email, name, key=value',
       recipientExample: 'alice@example.com, Alice, venue=Moss', pareRecipients: 'Parsed recipients',
       createDrafts: 'Create personalised drafts', creating: 'Creating…', approvalTitle: 'Send confirmation',
@@ -443,11 +429,6 @@ window.__ModuleLoader__.load({
       removeFile: 'Remove',
       attachLimit: 'At most 5 attachments',
       attachTooBig: 'is over 10 MB and was skipped',
-      approvalModeTitle: 'How to approve',
-      modePerMessage: 'One at a time (recommended)',
-      modeBatch: 'Batch (max 4 fully shown)',
-      followUpHours: 'Gap (hours)',
-      followUpHelp: 'Optional. After the first email is accepted and no reply arrives, send one reminder. It still needs its own approval.',
 
       toLabel: 'To',
       toPlaceholder: 'One per line, e.g. alice@example.com, Alice',
@@ -556,11 +537,7 @@ window.__ModuleLoader__.load({
       addRule: 'Add this rule', ruleSaved: 'Rule added',
       statusNew: 'New', statusRead: 'Read', statusIgnored: 'Ignored', statusReplied: 'Replied', statusDrafted: 'Draft',
       composeHead: 'New message',
-      modePerMessageShort: 'One by one',
-      modeBatchShort: 'Batch',
       modePerMessageHint: 'approve each message',
-      modeBatchHint: 'up to 4 per approval',
-      moreOptions: 'Optional: one reminder if no reply',
       attachApprovedNote: 'These files are sent along; approving locks their current contents.',
     }
 
@@ -615,6 +592,7 @@ window.__ModuleLoader__.load({
         readAttachment: body => request('tasks/attachment', body),
         blockSender: body => request('blocked/add', body),
         unblockSender: body => request('blocked/remove', body),
+        dismissUnsubscribe: body => request('unsubscribe/dismiss', body),
         saveRule: body => request('rules/save', body),
         deleteRule: body => request('rules/delete', body),
         proposeReply: body => request('replies/propose', body),
@@ -1215,7 +1193,6 @@ window.__ModuleLoader__.load({
       const accounts = (state?.accounts ?? []).filter(a => a.ready)
       const [form, setForm] = useState({
         accountId: accounts[0]?.id ?? '', name: '', subject: '', body: '',
-        followUpHours: '', followUpSubject: '', followUpBody: '', approvalMode: 'per_message',
         attachments: [],
       })
       const [recipients, setRecipients] = useState([])
@@ -1334,10 +1311,7 @@ window.__ModuleLoader__.load({
         }
         setBusy('create')
         try {
-          const policy = { approvalMode: form.approvalMode }
-          if (form.followUpHours && Number(form.followUpHours) > 0 && form.followUpSubject && form.followUpBody) {
-            policy.followUp = { afterHours: Number(form.followUpHours), subject: form.followUpSubject, body: form.followUpBody }
-          }
+          const policy = { approvalMode: 'per_message' }
           const created = await api.createCampaign({
             accountId: form.accountId, name: form.name || form.subject || 'Dotmail',
             subject: form.subject, body: form.body, recipients, policy,
@@ -1460,26 +1434,10 @@ window.__ModuleLoader__.load({
           : null,
 
         h('div', { className: 'dm-compose-foot' },
-          h('div', { className: 'dm-mode-row' },
-            h('span', { className: 'dm-mode-label' }, t('approvalModeTitle')),
-            h('div', { className: 'dm-seg' },
-              h('button', {
-                type: 'button', className: `dm-seg-item${form.approvalMode === 'per_message' ? ' is-on' : ''}`,
-                onClick: () => set({ approvalMode: 'per_message' }),
-              }, t('modePerMessageShort')),
-              h('button', {
-                type: 'button', className: `dm-seg-item${form.approvalMode === 'batch' ? ' is-on' : ''}`,
-                onClick: () => set({ approvalMode: 'batch' }),
-              }, t('modeBatchShort'))),
-            h('span', { className: 'dm-mode-help' }, form.approvalMode === 'per_message' ? t('modePerMessageHint') : t('modeBatchHint'))),
-          h('details', { className: 'dm-advanced' },
-            h('summary', null, t('moreOptions')),
-            h('p', { className: 'dm-help' }, t('followUpHelp')),
-            h('div', { className: 'dm-grid3' },
-              h(Field, { label: t('followUpHours') }, h('input', { type: 'number', min: 1, max: 720, value: form.followUpHours, onChange: e => set({ followUpHours: e.target.value }), placeholder: '24' })),
-              h(Field, { label: t('followUpSubject') }, h('input', { value: form.followUpSubject, onChange: e => set({ followUpSubject: e.target.value }) })),
-              h(Field, { label: t('followUpBody') }, h('input', { value: form.followUpBody, onChange: e => set({ followUpBody: e.target.value }) })))),
-          ))
+          // One approval covers one letter. There is no batch switch and no
+          // follow-up: both were removed because they let a single click stand
+          // for letters nobody read.
+          h('p', { className: 'dm-mode-note dm-help' }, t('modePerMessageHint'))))
     }
 
     const TASK_STATUS = { new: '未读', read: '已读', ignored: '已忽略', replied: '已回复', drafted: '待发送' }
@@ -1490,6 +1448,10 @@ window.__ModuleLoader__.load({
 
     function BlockedList({ api, t, state, onChanged, setError }) {
       const rows = state?.blocked ?? []
+      // People who replied "stop"/"退订". They are NOT blocked: this plugin
+      // stopped blocking automatically because one mistyped word could silence
+      // a real correspondent for good. Each row waits for a decision here.
+      const requests = state?.unsubscribeRequests ?? []
       const accounts = state?.accounts ?? []
       const [form, setForm] = useState({ accountId: accounts[0]?.id ?? '', email: '' })
       const [busy, setBusy] = useState('')
@@ -1512,8 +1474,29 @@ window.__ModuleLoader__.load({
         try { await api.unblockSender({ accountId: row.accountId, email: row.email }); onChanged?.() }
         catch (e) { setError?.(e.message) } finally { setBusy('') }
       }
+      const confirm = async row => {
+        setBusy(row.email)
+        try {
+          await api.blockSender({ accountId: row.accountId, emails: row.email, reason: 'unsubscribe' })
+          onChanged?.()
+        } catch (e) { setError?.(e.message) } finally { setBusy('') }
+      }
+      const dismiss = async row => {
+        setBusy(row.email)
+        try { await api.dismissUnsubscribe({ accountId: row.accountId, email: row.email }); onChanged?.() }
+        catch (e) { setError?.(e.message) } finally { setBusy('') }
+      }
       return h(Card, { title: t('blockedTitle') },
         h('p', { className: 'dm-help' }, t('blockedHelp')),
+        requests.length === 0
+          ? null
+          : h('div', { className: 'dm-list' }, requests.map(row => h('div', { className: 'dm-list-row', key: `req:${row.accountId}:${row.email}` },
+            h('div', { className: 'dm-list-main' },
+              h('strong', null, row.email),
+              h('span', { className: 'dm-muted' }, t('unsubAsked'))),
+            h('div', { className: 'dm-badges' },
+              h(Button, { kind: 'primary', disabled: busy === row.email, onClick: () => confirm(row) }, t('unsubBlock')),
+              h(Button, { kind: 'ghost', disabled: busy === row.email, onClick: () => dismiss(row) }, t('unsubKeep')))))),
         rows.length === 0
           ? h('div', { className: 'dm-empty' }, t('blockedEmpty'))
           : h('div', { className: 'dm-list' }, rows.map(row => h('div', { className: 'dm-list-row', key: `${row.accountId}:${row.email}` },
@@ -2284,12 +2267,6 @@ window.__ModuleLoader__.load({
 .dm-page .dm-to-bulk:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l2)}
 .dm-page .dm-file-import{cursor:pointer;font-size:12.5px;color:var(--dsw-alias-label-secondary);text-decoration:underline;text-underline-offset:2px;padding:0 6px}
 .dm-page .dm-file-import:hover{color:var(--dsw-alias-label-primary)}
-.dm-page .dm-mode-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.dm-page .dm-mode-label{font-size:12.5px;color:var(--dsw-alias-label-secondary)}
-.dm-page .dm-seg{display:inline-flex;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;overflow:hidden}
-.dm-page .dm-seg-item{font:inherit;font-size:12.5px;border:none;background:transparent;color:var(--dsw-alias-label-secondary);padding:5px 12px;cursor:pointer}
-.dm-page .dm-seg-item:hover{color:var(--dsw-alias-label-primary)}
-.dm-page .dm-seg-item.is-on{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-base)}
 .dm-page .dm-mode-help{font-size:12px;color:var(--dsw-alias-label-caption)}
 .dm-page .dm-compose-foot .dm-advanced{border:none;background:transparent;padding:0;margin:4px 0 0}
 .dm-page .dm-compose-foot .dm-advanced>summary{font-size:12.5px;color:var(--dsw-alias-label-secondary);padding:4px 0}

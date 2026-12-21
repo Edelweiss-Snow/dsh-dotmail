@@ -150,8 +150,11 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         const messages = recent?.messages ?? []
         const inboxCheckedAt = engine.inboxCheckedAt?.() ?? null
         const blocked = typeof engine.listSuppressed === 'function' ? engine.listSuppressed() : []
+        // People who wrote "stop" and are waiting for the owner's decision. Not
+        // blocked: the panel shows them as a question, not as a done deal.
+        const unsubscribeRequests = typeof engine.listUnsubscribeRequests === 'function' ? engine.listUnsubscribeRequests() : []
         const data = {
-          accounts, campaigns, replies, counts, rules, tasks, messages, blocked, settings,
+          accounts, campaigns, replies, counts, rules, tasks, messages, blocked, unsubscribeRequests, settings,
           assistants, assistant, inboxCheckedAt, doctor, serverNow: new Date().toISOString(),
           unread: typeof engine.unreadTasks === 'function' ? engine.unreadTasks({}) : { count: 0, byAccount: {} },
           messagesTotal: recent?.total ?? messages.length, messagesHasMore: Boolean(recent?.hasMore),
@@ -297,6 +300,11 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         return sendOk(res, await engine.suppressMany({
           accountId: body.accountId, emails, reason: typeof body.reason === 'string' ? body.reason : 'manual',
         }))
+      }
+      if (route === 'unsubscribe/dismiss') {
+        if (typeof engine.dismissUnsubscribe !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Unsubscribe requests are not available')
+        if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId is required')
+        return sendOk(res, await engine.dismissUnsubscribe({ accountId: body.accountId, email: body.email }))
       }
       if (route === 'blocked/remove') {
         if (typeof engine.unsuppress !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Blocking is not available')

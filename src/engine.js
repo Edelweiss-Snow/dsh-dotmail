@@ -91,12 +91,15 @@ function migrateReplyMode(value, permissionMode, fallback = 'manual') {
 function normalizePolicy(input) {
   if (input === undefined || input === null) input = {}
   if (typeof input !== 'object' || Array.isArray(input)) fail('INVALID_POLICY', 'policy must be an object')
-  const allowed = new Set(['approvalMode', 'dailyLimit', 'maxPerRun', 'minSpacingMs', 'followUp', 'ccOwner'])
+  // `approvalMode` is still accepted so a caller written against 0.5.x does
+  // not crash, but per_message is the only value: one approval covers exactly
+  // one letter. `batch` was removed on request - see migrateApprovalMode.
+  const allowed = new Set(['approvalMode', 'dailyLimit', 'maxPerRun', 'minSpacingMs', 'ccOwner'])
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) fail('INVALID_POLICY', `Unknown policy field: ${key}`)
   }
   const policy = {
-    approvalMode: input.approvalMode ?? 'per_message',
+    approvalMode: 'per_message',
     dailyLimit: input.dailyLimit ?? 20,
     maxPerRun: input.maxPerRun ?? 5,
     minSpacingMs: input.minSpacingMs ?? 30000,
@@ -105,29 +108,16 @@ function normalizePolicy(input) {
     // owner's inbox with copies of letters they already approved and can see
     // in their Sent folder.
     ccOwner: input.ccOwner === true,
-    followUp: null,
   }
   if (typeof input.ccOwner !== 'undefined' && typeof input.ccOwner !== 'boolean') {
     fail('INVALID_POLICY', 'ccOwner must be true or false')
   }
-  if (!['per_message', 'batch'].includes(policy.approvalMode)) {
-    fail('INVALID_POLICY', 'approvalMode must be per_message (default) or batch')
+  if (input.approvalMode !== undefined && input.approvalMode !== null && input.approvalMode !== 'per_message') {
+    fail('INVALID_POLICY', 'approvalMode must be per_message: one approval covers one letter, and there is no batch mode')
   }
   for (const [key, min, max] of [['dailyLimit', 1, 500], ['maxPerRun', 1, 50], ['minSpacingMs', 0, 86400000]]) {
     if (!Number.isInteger(policy[key]) || policy[key] < min || policy[key] > max) {
       fail('INVALID_POLICY', `${key} must be an integer from ${min} to ${max}`)
-    }
-  }
-  if (input.followUp !== undefined && input.followUp !== null) {
-    const f = input.followUp
-    if (typeof f !== 'object' || Array.isArray(f)) fail('INVALID_POLICY', 'followUp must be an object')
-    if (!Number.isFinite(f.afterHours) || f.afterHours < 1 || f.afterHours > 720) {
-      fail('INVALID_POLICY', 'followUp.afterHours must be from 1 to 720')
-    }
-    policy.followUp = {
-      afterHours: f.afterHours,
-      subject: text(f.subject, 'followUp.subject', { max: 300, multiline: false }),
-      body: text(f.body, 'followUp.body', { max: MESSAGE_LIMIT }),
     }
   }
   return policy
@@ -219,6 +209,9 @@ export class DotmailEngine {
     this.composer = composer
     this.logger = logger
     this.queue = Promise.resolve()
+    // Rows written by earlier versions are brought to the current shape before
+    // anything reads them, so no code path has to remember the old formats.
+    this.#migrateCampaigns()
   }
 
   #serial(fn) {
@@ -228,6 +221,39 @@ export class DotmailEngine {
   }
 
   get #state() { return this.store.state }
+
+  /**
+   * Rewrite campaign rows written by earlier versions so the rest of the code
+   * only ever sees current shapes.
+   *
+   * `followUp` is gone: a reminder that fires N hours later was removed on
+   * request, and a stored follow-up draft must never become sendable again
+   * because a config happened to survive the upgrade. Such rows are retired
+   * with a reason, not deleted: the record of what was once drafted is honest
+   * history, and `recipient_replied`/`recipient_bounced` already exist as
+   * cancel reasons for the same rows.
+   *
+   * `approvalMode: 'batch'` is gone too. The policy is pinned to per_message on
+   * read rather than rewritten on disk, so a downgrade does not silently
+   * re-enable batch approvals; nothing else reads the stored field.
+   */
+  #migrateCampaigns() {
+    let changed = false
+    for (const campaign of Object.values(this.#state.campaigns ?? {})) {
+      if (campaign.policy && campaign.policy.followUp) {
+        delete campaign.policy.followUp
+        this.#audit('followup_removed', { campaignId: campaign.id })
+        changed = true
+      }
+      for (const m of campaign.messages ?? []) {
+        if (m.kind === 'followup' && ['draft', 'approved', 'retryable'].includes(m.status)) {
+          m.status = 'cancelled'; m.cancelReason = 'followup_removed'
+          changed = true
+        }
+      }
+    }
+    if (changed) this.#commit()
+  }
 
   #commit() { this.store.commit() }
   #audit(type, data) {
@@ -436,7 +462,9 @@ export class DotmailEngine {
       name: campaign.name,
       accountId: campaign.accountId,
       status: this.#status(campaign),
-      approvalMode: campaign.policy.approvalMode,
+      // A campaign stored by 0.6.0 or earlier may still carry `batch`; it is
+      // reported as what actually happens now, not what was once configured.
+      approvalMode: 'per_message',
       policy: campaign.policy,
       attachments: (campaign.attachments ?? []).map(attachmentView),
       counts,
@@ -682,13 +710,6 @@ export class DotmailEngine {
         // variable. Reject oversize renders instead of letting one recipient
         // make another recipient's approval preview lie about its scope.
         if (subject.length > 300 || disclosedBody.length > MESSAGE_LIMIT) fail('RENDER_TOO_LONG', 'Rendered subject or body exceeds the message size limit')
-        if (campaign.policy.followUp && subject.length > 300) fail('RENDER_TOO_LONG', 'Rendered follow-up subject exceeds 300 characters')
-        if (campaign.policy.followUp) {
-          const f = campaign.policy.followUp
-          if (render(f.subject, vars, 'followUp.subject', true).length > 300 || render(f.body, vars, 'followUp.body').length > MESSAGE_LIMIT) {
-            fail('RENDER_TOO_LONG', 'Rendered follow-up exceeds the message size limit')
-          }
-        }
         if (seen.has(email)) { skipped.push({ email, reason: 'duplicate_in_request' }); continue }
         seen.add(email)
         if (campaign.messages.some(m => m.kind === 'initial' && m.email === email)) {
@@ -706,65 +727,38 @@ export class DotmailEngine {
         // draft carries what will actually leave, so the approval preview, the
         // digest and the SMTP payload cannot disagree.
         prepared.push({ ...base, kind: 'initial', dueAt: base.createdAt, body: disclosedBody })
-        if (campaign.policy.followUp) {
-          const f = campaign.policy.followUp
-          const fid = newId('msg')
-          prepared.push({
-            ...base, id: fid, kind: 'followup', parentId: id, dueAt: null,
-            subject: render(f.subject, vars, 'followUp.subject', true),
-            body: campaignDisclosure(render(f.body, vars, 'followUp.body'), settings.disclosure),
-            messageId: `<dotmail.${fid}@${domain}>`,
-            inReplyTo: base.messageId, references: [base.messageId],
-          })
-        }
       }
       if (prepared.length === 0 && skipped.length > 0) {
         return { campaignId, added: [], skipped, ...this.#summary(campaign) }
       }
       for (const m of prepared) { m.seq = campaign.messages.length + 1; campaign.messages.push(m) }
       campaign.updatedAt = new Date(this.clock()).toISOString()
-      this.#audit('recipients_added', { campaignId, added: prepared.filter(m => m.kind === 'initial').length, skipped: skipped.length })
+      this.#audit('recipients_added', { campaignId, added: prepared.length, skipped: skipped.length })
       this.#commit()
       return {
-        campaignId, added: prepared.filter(m => m.kind === 'initial').map(m => ({ email: m.email, name: m.name })),
-        skipped, followedUp: prepared.filter(m => m.kind === 'followup').length, ...this.#summary(campaign),
+        campaignId, added: prepared.map(m => ({ email: m.email, name: m.name })),
+        skipped, ...this.#summary(campaign),
       }
     })
   }
 
   /**
-   * Drafts are reviewed FIFO by insertion order (responses to a recipient are
-   * not allowed to jump older, still-unapproved drafts). Follow-ups are
-   * excluded until due. In batch mode, only include drafts that fit in the
-   * human-visible preview in full: nobody can be asked to approve unseen
-   * content. Larger batches need a fresh approval. In per-message mode, only
-   * one message can be in flight at a time.
+   * Exactly one draft is ever offered for approval, and it is the oldest one:
+   * responses may not jump ahead of an unapproved draft.
+   *
+   * There is no batch approval, by design. One click approving four letters means the
+   * click covers a digest rather than the words on screen, and the whole
+   * guarantee of this plugin is that a human read what leaves. Approving four
+   * invitations takes four clicks, which is the cheaper mistake.
    */
   #nextApprovalManifest(campaign) {
-    const drafts = campaign.messages.filter(m => m.status === 'draft').sort((a, b) => a.seq - b.seq)
-    if (drafts.length === 0) return []
     if (campaign.messages.some(m => ['approved', 'retryable', 'sending'].includes(m.status))) return []
-    const now = this.clock()
-    const followUps = campaign.policy.followUp
-    // A follow-up draft is eligible only once its root was accepted, its wait
-    // has elapsed, and there is no reply, so a human is never asked to
-    // pre-approve a future reminder.
-    const ordered = drafts.filter(m => {
-      if (m.kind !== 'followup') return true
-      const root = campaign.messages.find(x => x.id === m.parentId)
-      return Boolean(followUps) && root?.status === 'sent' && !root.repliedAt && root.sentAt + followUps.afterHours * 3600000 <= now
-    })
-    if (ordered.length === 0) return []
-    if (campaign.policy.approvalMode !== 'batch') return ordered.slice(0, 1)
-    const chosen = []
-    let budget = 0
-    for (const m of ordered) {
-      const size = m.email.length * 2 + m.subject.length + m.body.length + 120
-      if (chosen.length >= 4 || (chosen.length >= 1 && budget + size > 18000)) break
-      chosen.push(m)
-      budget += size
-    }
-    return chosen
+    // A follow-up written by an older version is not a draft anyone can send:
+    // the feature is gone, so those rows are dead records, never eligible.
+    const ordered = campaign.messages
+      .filter(m => m.status === 'draft' && m.kind !== 'followup')
+      .sort((a, b) => a.seq - b.seq)
+    return ordered.slice(0, 1)
   }
 
   #approvalManifest(campaign) {
@@ -778,7 +772,7 @@ export class DotmailEngine {
     return sha256(canonicalJson({
       campaignId: campaign.id, accountId: campaign.accountId,
       sender: { email: sender.email, name: sender.name ?? '' },
-      approvalMode: campaign.policy.approvalMode, policy: campaign.policy, messages: manifest,
+      approvalMode: 'per_message', policy: campaign.policy, messages: manifest,
       // Bind the exact bytes a human reviewed: name, size and SHA-256. Without
       // this an approved draft could be sent with a different file attached.
       attachments: (campaign.attachments ?? []).map(a => ({ filename: a.filename, size: a.size, sha256: a.sha256 })),
@@ -818,7 +812,7 @@ export class DotmailEngine {
     }
   }
 
-  /** Build a digest a human approves. Scope=next is one message in per_message; batch covers all drafts. */
+  /** Build a digest a human approves. Scope=next offers exactly one draft: there is no batch. */
   async buildApprovalTicket({ campaignId }) {
     return this.#serial(async () => {
       const campaign = this.#campaign(campaignId)
@@ -828,7 +822,7 @@ export class DotmailEngine {
       const account = await this.#account(campaign.accountId)
       if (manifest.length === 0) {
         return {
-          campaignId, empty: true, count: 0, mode: campaign.policy.approvalMode,
+          campaignId, empty: true, count: 0, mode: 'per_message',
           remainingDrafts: drafts.length,
           reason: campaign.messages.some(m => ['approved', 'retryable', 'sending'].includes(m.status))
             ? 'A message is already in flight. Run the campaign before approving the next draft.'
@@ -837,7 +831,7 @@ export class DotmailEngine {
       }
       const digest = this.#approvalDigest(campaign, manifest, account)
       return {
-        campaignId, empty: false, digest, count: manifest.length, mode: campaign.policy.approvalMode,
+        campaignId, empty: false, digest, count: manifest.length, mode: 'per_message',
         from: account.email, fromName: account.name ?? '',
         attachments: (campaign.attachments ?? []).map(attachmentView),
         remainingDrafts: drafts.length - manifest.length,
@@ -869,14 +863,7 @@ export class DotmailEngine {
         m.approvedAt = now
         m.approvedFrom = normalizeAccountEmail(account.email)
         m.approvedFromName = account.name ?? ''
-        if (m.dueAt === null) {
-          if (m.kind === 'reply') m.dueAt = now
-          else if (m.kind === 'followup') {
-            const root = campaign.messages.find(x => x.id === m.parentId)
-            if (root?.sentAt) m.dueAt = root.sentAt + campaign.policy.followUp.afterHours * 3600000
-            else m.status = 'draft'
-          }
-        }
+        if (m.dueAt === null && m.kind === 'reply') m.dueAt = now
       }
       campaign.approvals.push({ digest, at: new Date(now).toISOString(), by: approver, messageIds: chosen.map(m => m.id) })
       campaign.updatedAt = new Date(now).toISOString()
@@ -952,6 +939,11 @@ export class DotmailEngine {
       }
       this.#state.suppressed[accountId] ??= {}
       this.#state.suppressed[accountId][normalized] = { reason: oneLine(reason).slice(0, 120), at: new Date(this.clock()).toISOString() }
+      // Confirming a queued "stop" is the only thing that removes the request.
+      if (this.#state.unsubscribeRequests?.[accountId]?.[normalized]) {
+        delete this.#state.unsubscribeRequests[accountId][normalized]
+        if (Object.keys(this.#state.unsubscribeRequests[accountId]).length === 0) delete this.#state.unsubscribeRequests[accountId]
+      }
       let cancelled = 0
       for (const campaign of Object.values(this.#state.campaigns)) {
         if (campaign.accountId !== accountId) continue
@@ -1034,12 +1026,6 @@ export class DotmailEngine {
       if (this.#isSuppressed(campaign.accountId, m.email)) {
         m.status = 'cancelled'; m.cancelReason = 'suppressed'; result.cancelled.push(m.id); this.#commit(); continue
       }
-      if (m.kind === 'followup' && campaign.messages.some(x => x.kind === 'initial' && x.email === m.email && x.repliedAt)) {
-        m.status = 'cancelled'; m.cancelReason = 'recipient_replied'; result.cancelled.push(m.id); this.#commit(); continue
-      }
-      if (m.kind === 'followup' && workingRecipients.has(`${campaign.accountId}:${m.email}`)) {
-        m.status = 'cancelled'; m.cancelReason = 'recipient_replied'; result.cancelled.push(m.id); this.#commit(); continue
-      }
       if (m.approvedFrom !== normalizeAccountEmail(account.email) || m.approvedFromName !== (account.name ?? '')) {
         m.status = 'cancelled'; m.cancelReason = 'sender_changed'; result.cancelled.push(m.id)
         this.#audit('send_cancelled_sender_changed', { campaignId: campaign.id, messageId: m.id })
@@ -1109,13 +1095,6 @@ export class DotmailEngine {
           const index = { campaignId: campaign.id, messageId: m.id, recipient: m.email, kind: m.kind }
           this.#state.sentIndex[actual] = index
           this.#state.sentIndex[m.messageId] = index
-          if (m.kind === 'initial' && campaign.policy.followUp) {
-            for (const f of campaign.messages) {
-              if (f.kind === 'followup' && f.parentId === m.id && f.status === 'approved' && f.dueAt === null) {
-                f.dueAt = doneAt + campaign.policy.followUp.afterHours * 3600000
-              }
-            }
-          }
           this.#logMail({ direction: 'out', accountId: campaign.accountId, to: m.email, subject: m.subject, campaignId: campaign.id, kind: m.kind })
           this.#audit('smtp_accepted', { campaignId: campaign.id, messageId: m.id, kind: m.kind, recipient: m.email })
           result.sent.push({ id: m.id, to: m.email, kind: m.kind, messageId: actual })
@@ -1336,19 +1315,23 @@ export class DotmailEngine {
           const receivedAtIso = new Date(now).toISOString()
           const rawText = typeof m.text === 'string' ? m.text : ''
           if (isUnsubscribe(rawText)) {
-            this.#state.suppressed[campaign.accountId] ??= {}
-            this.#state.suppressed[campaign.accountId][senderEmail] = { reason: 'unsubscribe', at: receivedAtIso }
-            for (const other of Object.values(this.#state.campaigns)) {
-              if (other.accountId !== campaign.accountId) continue
-              for (const msg of other.messages) {
-                if (msg.email === senderEmail && ['draft', 'approved', 'retryable'].includes(msg.status)) {
-                  msg.status = 'cancelled'; msg.cancelReason = 'recipient_unsubscribed'
-                }
-              }
+            // A one-word "stop" is recorded and shown, never acted on. Blocking
+            // is permanent and silent: if the word was a typo, or meant "stop
+            // chasing me" rather than "never write to me again", nobody would
+            // find out. So the address is queued for a human decision; until
+            // then the pending letters keep their status and nothing is
+            // cancelled. The owner confirms with blockSender, which is the same
+            // path as blocking someone by hand.
+            this.#state.unsubscribeRequests ??= {}
+            this.#state.unsubscribeRequests[campaign.accountId] ??= {}
+            const already = this.#state.unsubscribeRequests[campaign.accountId][senderEmail]
+            this.#state.unsubscribeRequests[campaign.accountId][senderEmail] = {
+              at: already?.at ?? receivedAtIso, lastAt: receivedAtIso,
+              campaignId: target.campaignId, subject: oneLine(m.subject ?? '').slice(0, 200),
             }
-            this.#audit('unsubscribe_processed', { campaignId: target.campaignId, recipient: senderEmail })
-            // Suppression is not a reply job. Keep matched/replies aligned so
-            // callers inspecting matched can rely on a new stored reply.
+            this.#audit('unsubscribe_requested', { campaignId: target.campaignId, recipient: senderEmail })
+            // Still not a reply job. Keep matched/replies aligned so callers
+            // inspecting matched can rely on a new stored reply.
             out.unsubscribed.push(senderEmail)
             processKey(); continue
           }
@@ -1363,11 +1346,6 @@ export class DotmailEngine {
           }
           this.#state.replyJobs[replyId] = job
           if (!original.repliedAt) original.repliedAt = now
-          for (const other of campaign.messages) {
-            if (other.email === senderEmail && other.kind === 'followup' && ['draft', 'approved', 'retryable'].includes(other.status)) {
-              other.status = 'cancelled'; other.cancelReason = 'recipient_replied'
-            }
-          }
           this.#audit('reply_received', { campaignId: target.campaignId, replyId, recipient: senderEmail })
           out.matched += 1
           out.replies.push({
@@ -1907,14 +1885,6 @@ export class DotmailEngine {
     if (dsn.permanent && ['sent', 'uncertain'].includes(target.status)) {
       target.status = 'bounced'
       target.lastError = `bounced ${dsn.status ?? ''}`.trim()
-      // A follow-up to a dead address would be a second bounce.
-      if (campaign.policy.followUp) {
-        for (const f of campaign.messages) {
-          if (f.kind === 'followup' && f.parentId === target.id && ['draft', 'approved', 'retryable'].includes(f.status)) {
-            f.status = 'cancelled'; f.cancelReason = 'recipient_bounced'
-          }
-        }
-      }
       this.#audit('bounce_permanent', { campaignId: campaign.id, messageId: target.id, status: dsn.status })
     }
     campaign.updatedAt = new Date(this.clock()).toISOString()
@@ -2324,6 +2294,40 @@ export class DotmailEngine {
       }
     }
     return rows
+  }
+
+  /**
+   * Addresses that wrote a one-word "stop"/"退订" and are waiting for the owner
+   * to decide. They are NOT blocked yet: the letters already queued for them
+   * are untouched, and only `blockSender` turns one into a real block.
+   */
+  listUnsubscribeRequests({ accountId } = {}) {
+    const ids = accountId ? [accountId] : this.listAccounts()
+    const rows = []
+    for (const id of ids) {
+      for (const [email, meta] of Object.entries(this.#state.unsubscribeRequests?.[id] ?? {})) {
+        rows.push({
+          accountId: id, email, at: meta.at ?? null, lastAt: meta.lastAt ?? meta.at ?? null,
+          subject: meta.subject ?? '', quiet: Boolean(this.#state.suppressed?.[id]?.[email]),
+        })
+      }
+    }
+    return rows.sort((a, b) => String(b.lastAt ?? '').localeCompare(String(a.lastAt ?? '')))
+  }
+
+  /** Drop a pending request without blocking, e.g. once the owner looked at it. */
+  async dismissUnsubscribe({ accountId, email } = {}) {
+    return this.#serial(async () => {
+      if (typeof accountId !== 'string' || !accountId) fail('INVALID_INPUT', 'accountId is required')
+      const normalized = normalizeEmail(email)
+      const box = this.#state.unsubscribeRequests?.[accountId]
+      if (!box?.[normalized]) return { dismissed: false, accountId, email: normalized }
+      delete box[normalized]
+      if (Object.keys(box).length === 0) delete this.#state.unsubscribeRequests[accountId]
+      this.#audit('unsubscribe_dismissed', { accountId, email: normalized })
+      this.#commit()
+      return { dismissed: true, accountId, email: normalized }
+    })
   }
 
   async unsuppress({ accountId, email } = {}) {

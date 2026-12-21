@@ -264,7 +264,7 @@ test('account form: typing a known mailbox domain fills the servers, presets swi
   delete globalThis.IS_REACT_ACT_ENVIRONMENT
 })
 
-test('compose defaults to per-message approval so a new send never starts in batch mode', async () => {
+test('compose has no approval-mode picker: every send is one letter at a time', async () => {
   const { registrations } = loadClientBundle()
   const { Compose } = registrations[0].exports
   const { JSDOM } = await import('jsdom')
@@ -287,20 +287,11 @@ test('compose defaults to per-message approval so a new send never starts in bat
     root.render(React.createElement(Compose, { api, t: key => key, state, onCreated: () => {} }))
   })
 
-  // Approval mode is a segmented control; the safer option is selected by default.
-  const segments = [...document.querySelectorAll('.dm-seg-item')]
-  assert.equal(segments.length, 2)
-  assert.equal(segments[0].className.includes('is-on'), true, 'per-message is the default segment')
-  assert.match(segments[0].textContent, /逐封|modePerMessage/)
-  assert.equal(segments[1].className.includes('is-on'), false, 'batch is opt-in only')
-  await act(async () => {
-    segments[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
-  })
-  assert.equal(segments[1].className.includes('is-on'), true, 'clicking batch selects it')
-  await act(async () => {
-    segments[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
-  })
-  assert.equal(created.length, 0, 'switching approval mode created nothing')
+  // There is no approval-mode picker any more: batch approval was removed, so
+  // the screen states the rule instead of offering a switch.
+  assert.equal(document.querySelectorAll('.dm-seg-item').length, 0, 'no mode switch is offered')
+  assert.match(document.querySelector('.dm-mode-note').textContent, /逐封|modePerMessage/)
+  assert.equal(created.length, 0, 'rendering the compose screen created nothing')
 
   const setValue = async (element, value) => {
     await act(async () => {

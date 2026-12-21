@@ -153,6 +153,30 @@ test('panel account save stores a password only via the engine boundary and refu
   assert.doesNotMatch(JSON.stringify(saved.json), /app-password|passwordRef?/)
 })
 
+test('the panel can list pending opt-out requests and dismiss one, but never blocks without a decision', async () => {
+  const dismissed = []
+  const engine = fakeEngine({
+    listUnsubscribeRequests: () => ([{ accountId: 'work', email: 'a@example.test', at: '2026-12-21T00:00:00.000Z', subject: 'Re: 周五', quiet: false }]),
+    dismissUnsubscribe: async input => { dismissed.push(input); return { dismissed: true } },
+  })
+  const handler = createDotmailHttpHandler({ engine })
+  const state = fakeRes()
+  await handler(fakeReq({ url: '/api/dotmail/state' }), state)
+  const parsed = JSON.parse(state.body)
+  assert.deepEqual(parsed.data.unsubscribeRequests.map(r => r.email), ['a@example.test'])
+  assert.equal(parsed.data.unsubscribeRequests[0].quiet, false)
+
+  const ok = fakeRes()
+  await handler(fakeReq({ method: 'POST', url: '/api/dotmail/unsubscribe/dismiss', headers: { 'content-type': 'application/json' }, body: { accountId: 'work', email: 'a@example.test' } }), ok)
+  assert.equal(JSON.parse(ok.body).ok, true, ok.body)
+  assert.equal(JSON.parse(ok.body).data.dismissed, true)
+  assert.deepEqual(dismissed, [{ accountId: 'work', email: 'a@example.test' }])
+
+  const bad = fakeRes()
+  await handler(fakeReq({ method: 'POST', url: '/api/dotmail/unsubscribe/dismiss', headers: { 'content-type': 'application/json' }, body: { email: 'a@example.test' } }), bad)
+  assert.equal(bad.statusCode, 400, 'a missing account is refused, not guessed')
+})
+
 test('same-origin check rejects purpose-built CSRF shapes', () => {
   assert.equal(trustedRequest({ headers: { host: '127.0.0.1:1', origin: 'http://127.0.0.1:1', 'sec-fetch-site': 'same-origin' } }), true)
   assert.equal(trustedRequest({ headers: { host: '127.0.0.1:1', origin: 'http://127.0.0.1:1/', 'sec-fetch-site': 'same-origin' } }), true)

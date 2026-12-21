@@ -14,6 +14,9 @@ function freshState() {
     replyMessages: {},
     pacing: {},
     suppressed: {},
+    // One-word "stop"/"退订" replies, queued for a human decision instead of
+    // being turned into a permanent block automatically. See syncInbox.
+    unsubscribeRequests: {},
     cursors: {},
     counters: {},
     uploads: {},

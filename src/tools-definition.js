@@ -8,18 +8,13 @@ const ACCOUNT_PROP = { type: 'string', description: 'Configured sending account 
 const CAMPAIGN_PROP = { type: 'string', description: 'Campaign id returned by dotmail_create_campaign.' }
 const POLICY_PROP = {
   type: 'object', additionalProperties: false,
-  description: 'Limits persist for this campaign. approvalMode defaults to per_message: a human approves each message. batch lets one human approval cover only the bounded drafts shown; it is visible and explicit. dailyLimit counts SMTP attempts per UTC day on the account; minSpacingMs is the minimum gap between attempts on the account. Campaign values can only tighten the account hard limits in configuration (defaults: dailyLimit 20, minSpacingMs 30000). ccOwner adds the owner as a Cc on every message of this campaign; it defaults to false so a batch of invitations does not fill the owner\'s inbox with copies they already approved.',
+  description: 'Limits persist for this campaign. Every message is approved on its own: one human approval covers exactly one draft, and there is no batch mode (it was removed because one click standing for several unread letters defeats the point of approving). dailyLimit counts SMTP attempts per UTC day on the account; minSpacingMs is the minimum gap between attempts on the account. Campaign values can only tighten the account hard limits in configuration (defaults: dailyLimit 20, minSpacingMs 30000). ccOwner adds the owner as a Cc on every message of this campaign; it defaults to false so a run of invitations does not fill the owner\'s inbox with copies they already approved.',
   properties: {
-    approvalMode: { type: 'string', enum: ['per_message', 'batch'], description: 'per_message (default) or batch.' },
+    approvalMode: { type: 'string', enum: ['per_message'], description: 'Always per_message. Accepted for compatibility; any other value is rejected.' },
     dailyLimit: { type: 'integer', description: '1-500 attempts per account per UTC day; campaign value cannot exceed the configured account hard limit; default 20.' },
     maxPerRun: { type: 'integer', description: '1-50 SMTP attempts from this campaign in one dotmail_run call; default 5.' },
     minSpacingMs: { type: 'integer', description: '0-86400000 ms minimum gap between SMTP attempts on this account; campaign value cannot be below the configured account hard limit; default 30000.' },
     ccOwner: { type: 'boolean', description: 'Copy the mailbox owner on each campaign message. Default false; only an explicit true enables it. Replies have their own assistant-level setting.' },
-    followUp: {
-      type: 'object', additionalProperties: false,
-      description: 'Optional one approved follow-up if no reply arrives. Its template is rendered per recipient at add time, approved by a human and only sent after afterHours.',
-      properties: { afterHours: { type: 'number', description: '1-720 hours after initial SMTP acceptance.' }, subject: { type: 'string' }, body: { type: 'string' } },
-    },
   },
 }
 const recipientSchema = {
@@ -53,7 +48,7 @@ export function defineDotmailTools(engine) {
       body: { type: 'string', required: true, description: 'Plain-text body template using {{variable}} slots. Must not include tracking pixels or unapproved content.' },
       policy: POLICY_PROP,
     }, async args => engine.createCampaign(args))),
-    wrap(tool('dotmail_add_recipients', 'Add explicitly authorized recipients to a campaign; render their personalized drafts folder locally. Skips duplicates and suppressed addresses; renders a follow-up draft too if policy.followUp is set. ' + NO_SEND_NOTE, {
+    wrap(tool('dotmail_add_recipients', 'Add explicitly authorized recipients to a campaign; render their personalized drafts folder locally. Skips duplicates and suppressed addresses. ' + NO_SEND_NOTE, {
       campaignId: { ...CAMPAIGN_PROP, required: true }, recipients: { ...recipientSchema, required: true },
     }, engine.addRecipients.bind(engine))),
     wrap(tool('dotmail_list_campaigns', 'Summarize all local campaigns: counts by state, approval mode and policy. ' + NO_SEND_NOTE, {}, async () => engine.listCampaigns())),

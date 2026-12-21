@@ -145,7 +145,7 @@ async function startPostOffice({ owner = 'Owner <owner@example.test>', recipient
   return { inbox, smtp, remote, receivedByTenants, wireTranscript, outboundTranscript, deliverFromTenant, close }
 }
 
-test('realistic end-to-end: four invitations, threaded back-and-forth, opt-out, auto-reply, 4xx retry and two follow-ups', { timeout: 45_000 }, async t => {
+test('realistic end-to-end: four invitations, threaded back-and-forth, opt-out, auto-reply and a real 4xx retry', { timeout: 45_000 }, async t => {
   const dir = scenarioDir()
   const accounts = new Map()
   const people = ['alice@example.test', 'bob@example.test', 'carol@example.test', 'dave@example.test']
@@ -215,8 +215,7 @@ test('realistic end-to-end: four invitations, threaded back-and-forth, opt-out, 
   const campaign = await engine.createCampaign({
     accountId: 'assistant', name: '周五餐桌邀请', subject: '{{venue}} 周五晚的位子？',
     body: '{{name}} 你好，\n\n我们想在周五邀请 6 位朋友到 {{venue}} 吃晚饭，想约你的时间。你方便回复一下吗？\n\n如果不方便，也请直接回复“暂不”或“退订”。\n— Owner',
-    policy: { approvalMode: 'batch', maxPerRun: 8, dailyLimit: 20, minSpacingMs: 0,
-      followUp: { afterHours: 24, subject: 'Re: {{venue}} 周五晚餐，等你回复', body: '{{name}} 你好，想确认 {{venue}} 周五晚餐有没有你的位子。方便时回复我就好。' } },
+    policy: { maxPerRun: 8, dailyLimit: 20, minSpacingMs: 0 },
   })
   const added = await engine.addRecipients({ campaignId: campaign.id, recipients: [
     { email: 'alice@example.test', name: 'Alice', variables: { venue: '青禾小馆' } },
@@ -229,30 +228,39 @@ test('realistic end-to-end: four invitations, threaded back-and-forth, opt-out, 
   assert.equal(post.wireTranscript.length, 0, 'drafting/approval did not send')
   assert.equal(store.state.audit.some(a => a.type === 'send_attempt'), false)
 
-  // Human sees and approves the complete first batch of 4 — one approval.
-  const firstTicket = await approveHuman()
-  assert.equal(firstTicket.count, 4)
-  assert.equal(firstTicket.mode, 'batch')
-  assert.equal(firstTicket.remainingDrafts, 4, 'follow-up drafts are not pre-approved in first batch')
-  for (const p of firstTicket.preview) assert.match(p.subject, /青禾小馆|山茶餐厅|松间饭堂/)
-  // Real per-account spacing: 4 sends require advancing the clock; no fake
-  // skip of send().
+  // Four letters, four approvals. The engine offers one draft per approval and
+  // holds the queue while an approved letter is still waiting to be sent, so a
+  // person approves and sends them one at a time.
+  const approvedOrder = []
   const firstSends = []
   for (let i = 0; i < 4; i++) {
     if (i > 0) advanceToNextAllowed()
-    if (i === 2) holdNext = true
+    const ticket = await approveHuman()
+    assert.equal(ticket.count, 1, 'one letter per approval')
+    assert.equal(ticket.mode, 'per_message')
+    assert.match(ticket.preview[0].subject, /青禾小馆|山茶餐厅|松间饭堂/)
+    approvedOrder.push(ticket.preview[0].to)
+    // Carol's first real SMTP attempt meets a 4xx from the local server.
+    if (ticket.preview[0].to === 'carol@example.test') holdNext = true
     const r = await engine.run({ campaignId: campaign.id })
     firstSends.push(r)
+    if (r.retryScheduled.length) {
+      // A retryable letter holds the queue: nothing else is offered until it
+      // has been retried at its backoff time.
+      assert.equal((await engine.buildApprovalTicket({ campaignId: campaign.id })).empty, true,
+        'a letter awaiting retry blocks the next approval')
+      tick += 60_000
+      const retried = await engine.run({ campaignId: campaign.id })
+      assert.equal(retried.sent.length, 1)
+      assert.equal(retried.sent[0].to, 'carol@example.test')
+    }
   }
-  assert.deepEqual(firstSends.map(x => x.sent.length), [1, 1, 0, 1], 'third connection hits a real 451; later spaced run succeeds')
+  assert.deepEqual(approvedOrder, people, 'each person was approved in turn')
+  assert.deepEqual(firstSends.map(x => x.sent.length), [1, 1, 0, 1], 'the third attempt hits a real 451 and is retried at the backoff slot')
   assert.equal(firstSends[2].retryScheduled.length, 1)
   assert.equal(firstSends[2].failed.length, 0, 'a 4xx is retryable, unlike 5xx')
   // A 4xx is rescheduled for the retry backoff (60 s here), not the next
   // ordinary account spacing slot (30 s).
-  tick += 60_000
-  const retryCarol = await engine.run({ campaignId: campaign.id })
-  assert.equal(retryCarol.sent.length, 1)
-  assert.equal(retryCarol.sent[0].to, 'carol@example.test')
   assert.equal(post.outboundTranscript().length, 5, 'four accepted originals plus one real 4xx attempt, no false success')
   const outboundByRecipient = {}
   for (const [, raws] of post.remote) {
@@ -351,55 +359,39 @@ test('realistic end-to-end: four invitations, threaded back-and-forth, opt-out, 
   assert.equal(thirdSend.sent.length, 1)
   assert.equal(post.outboundTranscript().length, 7)
 
-  // Clara opts out with a short unsubscribe email; it should suppress her on
-  // this account, cancel her wait and never generate a reply draft.
+  // Carol opts out with a short unsubscribe email. It is recorded for the
+  // owner instead of blocking her automatically: one mistyped word must not
+  // silence a real correspondent for good.
   assert.ok((await post.deliverFromTenant('carol', mailToOwner(carolInvite, {
     from: 'Carol <carol@example.test>', messageId: '<c-1@tenant.test>', subject: 'Re: 山茶餐厅 周五晚的位子？', text: '退订',
   }))).wireCodes.includes(250))
-  // Dave has not replied yet. Move to the next day after 24h wait: his
-  // pre-created follow-up becomes eligible for human approval.
-  const beforeFollow = await engine.syncInbox({ accountId: 'assistant' })
-  assert.deepEqual(beforeFollow.unsubscribed, ['carol@example.test'])
-  assert.equal(beforeFollow.autoIgnored, 0)
-  assert.equal(beforeFollow.matched, 0, 'unsubscribe handled, not a reply job')
+  const beforeOptOut = await engine.syncInbox({ accountId: 'assistant' })
+  assert.deepEqual(beforeOptOut.unsubscribed, ['carol@example.test'])
+  assert.equal(beforeOptOut.autoIgnored, 0)
+  assert.equal(beforeOptOut.matched, 0, 'unsubscribe handled, not a reply job')
+  assert.equal(store.state.suppressed?.assistant?.['carol@example.test'], undefined, 'nobody is blocked automatically')
+  const requests = await engine.listUnsubscribeRequests({ accountId: 'assistant' })
+  assert.equal(requests.length, 1, 'the owner is asked, once')
+  assert.equal(requests[0].email, 'carol@example.test')
+  // Confirming goes through the ordinary block path.
+  await engine.suppress({ accountId: 'assistant', email: 'carol@example.test', reason: 'unsubscribe' })
+  assert.equal((await engine.listUnsubscribeRequests({ accountId: 'assistant' })).length, 0, 'the question is cleared')
   assert.equal(store.state.suppressed.assistant['carol@example.test'].reason, 'unsubscribe')
-  const carolCampaignMsg = store.state.campaigns[campaign.id].messages.filter(m => m.email === 'carol@example.test')
-  assert.ok(carolCampaignMsg.filter(m => m.kind === 'followup').every(m => m.status === 'cancelled'))
-  // Wait 24 hours and retry the previously deferred Carol? Suppression applies
-  // first: even if her retry were due, no further contact is permitted.
+  assert.equal(store.state.campaigns[campaign.id].messages.some(m => m.kind === 'followup'), false, 'no reminder draft exists at all')
+  // A day later nothing has been queued for anyone: reminders were removed, so
+  // a quiet recipient simply stays quiet instead of being chased.
   tick += 24 * 3600 * 1000
-  const pendingBeforeFollow = store.state.campaigns[campaign.id].messages.filter(m => m.status === 'draft' && m.kind === 'followup')
-  assert.ok(pendingBeforeFollow.length >= 2)
-  const ft = await approveHuman()
-  assert.equal(ft.mode, 'batch')
-  assert.equal(ft.preview.every(p => p.kind === 'followup'), true, 'first batch only approved; followups separately approved after wait')
-  assert.equal(ft.preview.some(p => p.to === 'carol@example.test'), false, 'Carol suppressed, no followup asked for')
-  assert.equal(ft.preview.some(p => p.to === 'alice@example.test'), false, 'Alice replied, her followup never approved/asked')
-  assert.equal(ft.remainingDrafts, 0)
-  const followSent = []
-  for (let i = 0; i < ft.count; i++) {
-    if (i > 0) advanceToNextAllowed()
-    const followResult = await engine.run({ campaignId: campaign.id })
-    assert.equal(followResult.sent.every(x => x.kind === 'followup'), true)
-    followSent.push(...followResult.sent)
-  }
-  assert.equal(followSent.length, ft.count)
-  assert.equal(followSent.every(x => x.kind === 'followup'), true)
-  assert.ok(!followSent.some(x => x.to === 'carol@example.test' || x.to === 'alice@example.test'))
-  assert.ok(post.remote.get('carol@example.test').length === 1, 'Carol receives only original, never a follow-up')
-  // The real recipient inboxes received one personalised invitation each;
-  // Bob and Dave are still waiting/out-of-office, Alice has 2 accepted replies.
-  const aliceAfter = post.remote.get('alice@example.test')
-  assert.equal(aliceAfter.length, 3, 'original + two owner replies all on real SMTP wire')
-  assert.equal(post.outboundTranscript().length, 5 + 2 + ft.count, 'four accepted originals + two accepted replies + one temp failed retry + followups')
-  assert.equal(post.outboundTranscript().some(x => x.to === 'carol@example.test' && x.connection === 3), true)
-  assert.equal(post.wireTranscript.filter(x => x.from !== 'owner@example.test' && x.to === 'owner@example.test').length >= 3, true, 'real inbound tenant mail reached owner mailbox')
+  const quiet = await engine.buildApprovalTicket({ campaignId: campaign.id })
+  assert.equal(quiet.empty, true, 'no reminder is ever queued')
+  assert.equal((await engine.run({ campaignId: campaign.id })).sent.length, 0)
+  assert.equal(post.outboundTranscript().length, 7, 'four originals + one 4xx attempt + two replies: nothing else')
+  assert.equal(post.remote.get('carol@example.test').length, 1, 'Carol got the one original; the 4xx attempt never reached her mailbox')
 
   // Persistence across restart: reload from disk and continue; don't resend.
   stateDir = dir
   buildEngine()
   const reloaded = await engine.getCampaign({ campaignId: campaign.id, includeMessages: true })
-  assert.equal(reloaded.counts.sent, 4 + 2 + ft.count)
+  assert.equal(reloaded.counts.sent, 4 + 2)
   assert.equal(reloaded.pendingDrafts, 0)
   assert.ok(reloaded.status === 'completed' || reloaded.status === 'closed', 'no lingering approval required')
   const wireBefore = post.outboundTranscript().length

@@ -37,13 +37,13 @@ test('an HTML-only letter keeps its text instead of arriving blank', async () =>
 
 // 2. Every accepted campaign message is one the server took; the bounce report
 //    is the only later evidence that the address was wrong.
-test('a permanent bounce closes the message and cancels its follow-up', async () => {
+test('a permanent bounce closes the message instead of leaving it sendable', async () => {
   const m = makeEngine()
   // The first poll only establishes the cursor; real mail is read after it.
   await m.engine.syncInbox({ accountId: 'test' })
   const c = await campaignWithRecipients(m.engine, [
     { email: 'gone@example.test', name: 'Gone', variables: { venue: 'Moss' } },
-  ], { minSpacingMs: 0, followUp: { afterHours: 24, subject: 'Following up', body: 'Hello again' } })
+  ], { minSpacingMs: 0 })
   await approveNext(m.engine, c.id)
   const sent = await m.engine.run({ campaignId: c.id })
   assert.equal(sent.sent.length, 1)
@@ -97,11 +97,12 @@ test('a permanent bounce closes the message and cancels its follow-up', async ()
 
   const campaign = m.store.state.campaigns[c.id]
   const initial = campaign.messages.find(x => x.kind === 'initial')
-  const followUp = campaign.messages.find(x => x.kind === 'followup')
   assert.equal(initial.status, 'bounced')
   assert.match(initial.lastError ?? '', /5\.1\.1/)
-  assert.equal(followUp.status, 'cancelled', 'a follow-up to a dead address is cancelled, never sent')
-  assert.equal(followUp.cancelReason, 'recipient_bounced')
+  // There is no follow-up to cancel any more, so the bounce simply closes the
+  // one letter that was actually sent.
+  assert.equal(campaign.messages.length, 1, 'a bounce leaves no queued reminder behind')
+  assert.equal((await m.engine.buildApprovalTicket({ campaignId: c.id })).empty, true, 'nothing is offered again')
   assert.equal(m.engine.listSuppressed().length, 0, 'a bounce never auto-blocks a real person')
 })
 

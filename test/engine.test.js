@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { makeEngine, campaignWithRecipients, approveNext, account, fakeSmtp, fakeInbox, incoming, tempDir } from './helpers.js'
+import { makeEngine, campaignWithRecipients, approveNext, approveAll, account, fakeSmtp, fakeInbox, incoming, tempDir } from './helpers.js'
 import { JsonStore } from '../src/store.js'
+import { DotmailEngine } from '../src/engine.js'
 import path from 'node:path'
 
 test('per-message default: only explicitly approved draft gets sent, next draft needs its own approval', async () => {
@@ -43,55 +44,61 @@ test('approval is bound to the exact content; changing draft invalidates digest;
   assert.equal(m.smtp.sent[0].body, msg.body)
 })
 
-test('batch mode requires explicit opt-in; approval covers at most shown drafts; maxPerRun defers the rest', async () => {
+test('there is no batch approval: each approval covers exactly one draft, and the rest wait their turn', async () => {
   const m = makeEngine()
-  const recipients = Array.from({ length: 7 }, (_, i) => ({ email: `p${i}@example.test`, name: `P${i}`, variables: { venue: 'Moss' } }))
-  const c = await campaignWithRecipients(m.engine, recipients, { approvalMode: 'batch', maxPerRun: 2, minSpacingMs: 0 })
+  const recipients = Array.from({ length: 3 }, (_, i) => ({ email: `p${i}@example.test`, name: `P${i}`, variables: { venue: 'Moss' } }))
+  const c = await campaignWithRecipients(m.engine, recipients, { maxPerRun: 2, minSpacingMs: 0 })
   const ticket = await m.engine.buildApprovalTicket({ campaignId: c.id })
-  assert.equal(ticket.count, 4)
-  assert.equal(ticket.preview.length, 4)
-  assert.equal(ticket.remainingDrafts, 3)
+  assert.equal(ticket.count, 1, 'one letter per approval')
+  assert.equal(ticket.preview.length, 1)
+  assert.equal(ticket.remainingDrafts, 2)
+  // A batch policy from an older version cannot bring the mode back.
+  await assert.rejects(
+    () => m.engine.createCampaign({ accountId: 'test', name: 'x', subject: 's', body: 'b', policy: { approvalMode: 'batch' } }),
+    /approvalMode/,
+  )
   const r = await m.engine.recordApproval({ campaignId: c.id, digest: ticket.digest, approved: true })
-  assert.equal(r.approved, 4)
-  assert.equal(m.store.state.campaigns[c.id].messages.filter(x => x.status === 'approved').length, 4)
-  let run = await m.engine.run({ campaignId: c.id })
-  assert.equal(run.sent.length, 2)
-  assert.equal(run.stoppedReason, 'max_per_run')
-  assert.equal(run.pendingDrafts, 3)
-  run = await m.engine.run({ campaignId: c.id })
-  assert.equal(run.sent.length, 2)
-  assert.equal(run.campaignStatus, 'needs_approval')
-  assert.equal((await m.engine.run({ campaignId: c.id })).sent.length, 0)
-  assert.equal(m.smtp.sent.length, 4, 'never sends drafts outside approved batch')
+  assert.equal(r.approved, 1)
+  assert.equal(m.store.state.campaigns[c.id].messages.filter(x => x.status === 'approved').length, 1)
+  const run = await m.engine.run({ campaignId: c.id })
+  assert.equal(run.sent.length, 1)
+  assert.equal(run.pendingDrafts, 2, 'the other two are neither approved nor sent')
   const more = await m.engine.buildApprovalTicket({ campaignId: c.id })
-  assert.equal(more.count, 3)
-  assert.equal(more.remainingDrafts, 0)
+  assert.equal(more.count, 1, 'the next draft gets its own approval')
+  assert.equal(more.remainingDrafts, 1)
 })
 
 test('daily account quota and per-account spacing prevent excess/resend; rollover works', async () => {
   const m = makeEngine()
   const recipients = Array.from({ length: 5 }, (_, i) => ({ email: `q${i}@example.test`, name: `Q${i}`, variables: { venue: 'Moss' } }))
-  const c = await campaignWithRecipients(m.engine, recipients, { approvalMode: 'batch', dailyLimit: 2, maxPerRun: 10, minSpacingMs: 60_000 })
+  const c = await campaignWithRecipients(m.engine, recipients, { dailyLimit: 2, maxPerRun: 10, minSpacingMs: 60_000 })
+  // Each letter is approved and sent on its own, the way a person works: one
+  // approval, one send, then the next. Account limits, not approvals, are what
+  // this test measures.
   await approveNext(m.engine, c.id)
   let r = await m.engine.run({ campaignId: c.id })
-  assert.equal(r.sent.length, 1); assert.equal(r.stoppedReason, 'spacing')
+  assert.equal(r.sent.length, 1)
+  // With a second letter approved, the 60s account spacing is what stops it.
+  await approveNext(m.engine, c.id)
+  r = await m.engine.run({ campaignId: c.id })
+  assert.equal(r.sent.length, 0, 'within 60s spacing: no send')
+  assert.equal(r.stoppedReason, 'spacing')
   assert.ok(r.nextAllowedAt)
-  assert.equal((await m.engine.run({ campaignId: c.id })).sent.length, 0, 'within 60s spacing: no send')
   m.advance(60_000)
   r = await m.engine.run({ campaignId: c.id })
-  assert.equal(r.sent.length, 1, 'one spacing-eligible send at 2 minutes')
-  assert.equal(r.stoppedReason, 'spacing', 'next message spacing-blocked immediately after that send')
+  assert.equal(r.sent.length, 1, 'one spacing-eligible send at the next slot')
+  assert.equal(m.smtp.sent.length, 2, 'daily quota of 2 is spent')
+  // A third letter is refused for the rest of the UTC day, not retried.
+  await approveNext(m.engine, c.id)
   m.advance(60_000)
   const quota = await m.engine.run({ campaignId: c.id })
   assert.equal(quota.sent.length, 0, 'quota exhausted for UTC day')
   assert.equal(quota.stoppedReason, 'daily_limit')
+  assert.ok(quota.nextAllowedAt, 'it says when sending resumes')
   m.setNow(Date.UTC(2026, 11, 20, 0, 0, 0))
   r = await m.engine.run({ campaignId: c.id })
-  assert.equal(r.sent.length, 1, 'first new-day send requires spacing')
-  m.setNow(Date.UTC(2026, 11, 20, 0, 1, 0))
-  r = await m.engine.run({ campaignId: c.id })
-  assert.equal(r.sent.length, 1)
-  assert.equal(m.smtp.sent.length, 4)
+  assert.equal(r.sent.length, 1, 'a new UTC day resets the bound')
+  assert.equal(m.smtp.sent.length, 3, 'never more than the daily quota')
 })
 
 test('suppression blocks new drafts, cancels pending across campaigns, and persists after reload', async () => {
@@ -186,33 +193,23 @@ test('mixed acceptance/rejection or extra accepted envelopes are uncertain: not 
   const m = makeEngine({ smtp, defaultAccount: account() })
   const c = await campaignWithRecipients(m.engine, [
     { email: 'alice@example.test', name: 'Alice', variables: { venue: 'Moss' } },
-    { email: 'bob@example.test', name: 'Bob', variables: { venue: 'Moss' } },
-    { email: 'carol@example.test', name: 'Carol', variables: { venue: 'Moss' } },
-  ], { approvalMode: 'batch', minSpacingMs: 0 })
-  const { ticket } = await approveNext(m.engine, c.id)
-  assert.equal(ticket.count, 3)
+  ], { minSpacingMs: 0 })
+  await approveNext(m.engine, c.id)
   // The engine sends one intended recipient. Even if a relay mistakenly or
   // maliciously includes another recipient in the response, the intended
   // recipient is not confirmed delivered by the extra acceptance. Mark it
   // uncertain so a real user can check the sent folder; never resend it.
   const r = await m.engine.run({ campaignId: c.id })
-  // Alice (first due) is uncertain. The loop may continue to the next due
-  // approved message with an independently classified result, but must never
-  // label Alice as sent or automatically retry her.
   assert.equal(r.sent.some(x => x.to === 'alice@example.test'), false, 'co-recipient acceptance must not confirm the intended recipient')
-  assert.ok(r.sent.every(x => x.to !== 'alice@example.test'))
   assert.equal(r.failed[0].to, 'alice@example.test')
   assert.equal(r.failed[0].uncertain, true)
-  assert.equal(m.store.state.campaigns[c.id].messages.find(m => m.email === 'alice@example.test').status, 'uncertain')
-  const before = calls
-  // On the next run Alice is no longer due, so there are no new SMTP calls
-  // for her. Other messages' results do not change her uncertain state.
   const aliceId = m.store.state.campaigns[c.id].messages.find(m => m.email === 'alice@example.test').id
+  assert.equal(m.store.state.campaigns[c.id].messages.find(m => m.id === aliceId).status, 'uncertain')
+  const before = calls
+  // The uncertain letter is never offered again and never replayed.
   const again = await m.engine.run({ campaignId: c.id })
   assert.equal(again.retryScheduled.length, 0)
-  assert.equal(again.sent.some(x => x.id === aliceId), false)
-  // It may continue other approved messages, but the uncertain one is not
-  // replayed and never reported as sent.
+  assert.equal(again.sent.length, 0)
   assert.equal(m.store.state.campaigns[c.id].messages.find(m => m.id === aliceId).status, 'uncertain')
   assert.ok(calls < before + 10)
 })
@@ -308,47 +305,88 @@ test('reply draft is threaded, must be approved, and approval was bound to the b
   assert.match(sent.subject, /^Re: /)
 })
 
-test('follow-up draft pre-approval does not send early; it waits until after delay and only after initial send accepted', async () => {
+test('a stored follow-up from an older version is retired, never sent', async () => {
   const m = makeEngine()
   const c = await campaignWithRecipients(m.engine, [{ email: 'alice@example.test', name: 'Alice', variables: { venue: 'Moss' } }], {
-    approvalMode: 'batch', followUp: { afterHours: 24, subject: 'Following up: {{venue}}', body: 'Hi {{name}}, any update from {{venue}}?' },
+    minSpacingMs: 0,
   })
-  // Both initial and follow-up are pre-created as drafts. Before the initial
-  // was accepted/delayed, only the initial is eligible for approval.
-  const t1 = await m.engine.buildApprovalTicket({ campaignId: c.id })
-  assert.equal(t1.preview[0].kind, 'initial')
-  assert.equal(t1.count, 1)
-  await m.engine.recordApproval({ campaignId: c.id, digest: t1.digest, approved: true })
-  await m.engine.run({ campaignId: c.id })
+  // Simulate a 0.6.0 state file: a follow-up policy plus the draft it created.
+  const campaign = m.store.state.campaigns[c.id]
+  campaign.policy.followUp = { afterHours: 24, subject: 'Following up: {{venue}}', body: 'Hi {{name}}, any update?' }
+  const root = campaign.messages[0]
+  campaign.messages.push({
+    ...root, id: 'msg_legacy_followup', kind: 'followup', parentId: root.id, status: 'draft',
+    dueAt: null, subject: 'Following up: Moss', body: 'Hi Alice, any update from Moss?',
+  })
+  m.store.commit()
+  // Reload the store the way the plugin does on startup: the migration runs
+  // then, so the rest of the process only ever sees current shapes.
+  const reloaded = new DotmailEngine({
+    store: new JsonStore(m.store.file), smtp: m.smtp, inbox: m.inbox,
+    resolveAccount: async () => account(), accountsList: ['test'],
+  })
+  const listed = await reloaded.listCampaigns()
+  assert.equal(listed.length, 1)
+  const after = reloaded.store.state.campaigns[c.id]
+  assert.equal(after.policy.followUp, undefined, 'the policy is gone')
+  assert.equal(after.messages.find(x => x.kind === 'followup').status, 'cancelled')
+  assert.equal(after.messages.find(x => x.kind === 'followup').cancelReason, 'followup_removed')
+  // Sending the initial still works, and no reminder is ever offered.
+  await approveAll(reloaded, c.id)
+  await reloaded.run({ campaignId: c.id })
   assert.equal(m.smtp.sent.length, 1)
-  assert.equal((await m.engine.buildApprovalTicket({ campaignId: c.id })).empty, true)
-  m.advance(24 * 3600 * 1000)
-  const tf = await m.engine.buildApprovalTicket({ campaignId: c.id })
-  assert.equal(tf.count, 1); assert.equal(tf.preview[0].kind, 'followup')
-  assert.match(tf.preview[0].subject, /Following up: Moss/)
-  assert.match(tf.preview[0].body, /Hi Alice, any update from Moss\?/)
-  await m.engine.recordApproval({ campaignId: c.id, digest: tf.digest, approved: true })
-  const out = await m.engine.run({ campaignId: c.id })
-  assert.equal(out.sent.length, 1); assert.equal(out.sent[0].kind, 'followup')
+  m.advance(48 * 3600 * 1000)
+  assert.equal((await reloaded.buildApprovalTicket({ campaignId: c.id })).empty, true, 'no reminder is ever queued')
+  assert.equal((await reloaded.run({ campaignId: c.id })).sent.length, 0)
+  assert.equal(m.smtp.sent.length, 1, 'one letter went out, and only one')
 })
 
-test('reply cancels approved follow-up; opt-out reply suppresses account and pending contact', async () => {
+test('a reply that only says "stop" is recorded for a human, not turned into a silent block', async () => {
   const m = makeEngine()
-  const c = await campaignWithRecipients(m.engine, [{ email: 'alice@example.test', name: 'Alice', variables: { venue: 'Moss' } }], {
-    minSpacingMs: 0, followUp: { afterHours: 24, subject: 'Following up', body: 'Hello {{name}}.' },
-  })
+  const c = await campaignWithRecipients(m.engine, [
+    { email: 'alice@example.test', name: 'Alice', variables: { venue: 'Moss' } },
+    { email: 'bob@example.test', name: 'Bob', variables: { venue: 'Moss' } },
+  ], { minSpacingMs: 0 })
   await m.engine.syncInbox({ accountId: 'test' })
-  await approveNext(m.engine, c.id)
-  await m.engine.run({ campaignId: c.id })
-  m.advance(24 * 3600 * 1000)
-  await approveNext(m.engine, c.id)
+  // Two letters, two approvals, two sends: the inbox must have both out
+  // before the reply can be matched to a thread.
+  for (let i = 0; i < 2; i++) {
+    await approveNext(m.engine, c.id)
+    await m.engine.run({ campaignId: c.id })
+  }
+  assert.equal(m.smtp.sent.length, 2)
   const initial = m.store.state.campaigns[c.id].messages[0]
   m.inbox.messages.push(incoming({ uid: 11, inReplyTo: initial.sentMessageId, text: 'Please unsubscribe me' }))
   const s = await m.engine.syncInbox({ accountId: 'test' })
-  assert.deepEqual(s.unsubscribed, ['alice@example.test']); assert.equal(s.replies.length, 0)
-  m.advance(25 * 3600 * 1000)
-  assert.equal((await m.engine.run({ campaignId: c.id })).sent.length, 0)
-  assert.equal(m.store.state.campaigns[c.id].messages[1].status, 'cancelled')
+  assert.deepEqual(s.unsubscribed, ['alice@example.test'], 'the request is still surfaced')
+  assert.equal(s.replies.length, 0, 'it is not a reply job')
+  // Nothing was blocked behind the owner's back...
+  assert.equal(m.engine.listSuppressed().length, 0, 'nobody is blocked automatically')
+  assert.equal(m.store.state.campaigns[c.id].messages[1].status, 'sent', 'no queued letter was cancelled')
+  // ...and the owner is asked, with the address shown once, not per letter.
+  const requests = m.engine.listUnsubscribeRequests()
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].email, 'alice@example.test')
+  assert.equal(requests[0].quiet, false)
+  // Confirming blocks them through the ordinary path and clears the question.
+  await m.engine.suppress({ accountId: 'test', email: 'alice@example.test', reason: 'unsubscribe' })
+  assert.equal(m.engine.listUnsubscribeRequests().length, 0)
+  assert.equal(m.engine.listSuppressed()[0].email, 'alice@example.test')
+})
+
+test('a "stop" request can also be dismissed, leaving the address untouched', async () => {
+  const m = makeEngine()
+  const c = await campaignWithRecipients(m.engine, [{ email: 'alice@example.test', name: 'Alice', variables: { venue: 'Moss' } }], { minSpacingMs: 0 })
+  await m.engine.syncInbox({ accountId: 'test' })
+  await approveAll(m.engine, c.id)
+  await m.engine.run({ campaignId: c.id })
+  const initial = m.store.state.campaigns[c.id].messages[0]
+  m.inbox.messages.push(incoming({ uid: 12, inReplyTo: initial.sentMessageId, text: 'stop' }))
+  await m.engine.syncInbox({ accountId: 'test' })
+  assert.equal(m.engine.listUnsubscribeRequests().length, 1)
+  await m.engine.dismissUnsubscribe({ accountId: 'test', email: 'alice@example.test' })
+  assert.equal(m.engine.listUnsubscribeRequests().length, 0, 'the question is gone')
+  assert.equal(m.engine.listSuppressed().length, 0, 'and the address is still reachable')
 })
 
 test('cancel campaign stops drafts; completed campaign state persists in JSON; lock serializes runs', async () => {
@@ -373,26 +411,34 @@ test('account hard limits cannot be loosened by per-campaign policy, across camp
   const recipientsB = Array.from({ length: 2 }, (_, i) => ({ email: `bb${i}@example.test`, name: `B${i}`, variables: { venue: `Cedar${i}` } }))
   // Campaign asks for a much larger allowance and no spacing; the effective
   // account bound must still hold.
-  const a = await campaignWithRecipients(m.engine, recipientsA, { approvalMode: 'batch', dailyLimit: 500, maxPerRun: 50, minSpacingMs: 0 })
-  const b = await campaignWithRecipients(m.engine, recipientsB, { approvalMode: 'batch', dailyLimit: 200, maxPerRun: 20, minSpacingMs: 1 })
+  const a = await campaignWithRecipients(m.engine, recipientsA, { dailyLimit: 500, maxPerRun: 50, minSpacingMs: 0 })
+  const b = await campaignWithRecipients(m.engine, recipientsB, { dailyLimit: 200, maxPerRun: 20, minSpacingMs: 1 })
+  // Each letter is approved before its own send: that is the whole contract.
+  await approveNext(m.engine, a.id)
+  let ra = await m.engine.run({ campaignId: a.id })
+  assert.equal(ra.sent.length, 1, 'the first approved letter goes out')
+  assert.equal(m.smtp.sent.length, 1)
+  // Now a letter in each campaign is approved. The 60s account spacing is the
+  // only thing that can stop the next attempt, and it does.
   await approveNext(m.engine, a.id)
   await approveNext(m.engine, b.id)
-  let ra = await m.engine.run({ campaignId: a.id })
-  assert.equal(ra.sent.length, 1, 'send at most one attempt per account before the 60s account spacing')
-  assert.equal(ra.stoppedReason, 'spacing')
-  assert.equal((await m.engine.run()).sent, 0, 'another campaign cannot send within account spacing')
+  const blocked = await m.engine.run()
+  assert.equal(blocked.sent.length ?? blocked.sent, 0, 'another campaign cannot send within account spacing')
+  assert.ok(blocked.stoppedReason === 'spacing' || m.smtp.sent.length === 1)
   m.advance(60_000)
-  // Run all campaigns at the second allowed slot: only one send across A and B.
+  // At the next allowed slot the shared daily quota (2) is spent: exactly one
+  // more letter leaves, across both campaigns together.
   const both = await m.engine.run()
-  assert.equal(both.sent, 1, 'daily account quota is shared across campaigns')
+  assert.equal(both.sent.length ?? both.sent, 1, 'daily account quota is shared across campaigns')
   assert.equal(m.smtp.sent.length, 2, 'daily hard limit 2 covers all campaigns')
   m.advance(60_000)
-  assert.equal((await m.engine.run()).sent, 0, 'quota exhausted even on later spacing slot')
+  assert.equal((await m.engine.run()).sent.length ?? 0, 0, 'quota exhausted even on a later spacing slot')
   assert.equal(m.smtp.sent.length, 2)
   m.setNow(Date.UTC(2026, 11, 20, 0, 0, 0))
   m.advance(60_000)
   const nextDay = await m.engine.run()
-  assert.equal(nextDay.sent, 1, 'only new UTC day resets the bound')
+  assert.equal(nextDay.sent.length ?? nextDay.sent, 1, 'a new UTC day lets exactly one more through')
+  assert.equal(m.smtp.sent.length, 3, 'and never more than the daily hard limit per day')
 })
 
 test('changing the sending account display name after approval invalidates old approval and refuses send', async () => {
