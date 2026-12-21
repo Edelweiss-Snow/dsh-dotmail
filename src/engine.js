@@ -27,6 +27,21 @@ const HANDOFF_MAX_RECIPIENTS = 8
 const TRANSIENT = new Set(['ETIMEDOUT', 'ECONNECTION', 'ECONNRESET', 'ECONNREFUSED', 'ESOCKET', 'EAI_AGAIN', 'ENOTFOUND'])
 const PENDING = new Set(['draft', 'approved', 'retryable', 'sending'])
 
+/**
+ * Newest first, then by id descending. The id is the stable tie-break that lets
+ * paging split a group of records sharing one timestamp without losing any.
+ */
+function newestFirst(a, b) {
+  if (b.at !== a.at) return b.at - a.at
+  return a.id === b.id ? 0 : (a.id < b.id ? 1 : -1)
+}
+
+/** True when `row` sorts strictly after the cursor, i.e. belongs on a later page. */
+function olderThan(row, cursor) {
+  if (row.at !== cursor.at) return row.at < cursor.at
+  return cursor.id === null ? false : row.id < cursor.id
+}
+
 function text(value, field, { min = 1, max = MESSAGE_LIMIT, multiline = true } = {}) {
   if (typeof value !== 'string') fail('INVALID_INPUT', `${field} must be a string`)
   const normalized = multiline ? value.replace(/\r\n/g, '\n').trim() : oneLine(value)
@@ -1268,7 +1283,7 @@ export class DotmailEngine {
             // That is the Dotmail case — it becomes a task the agent can act on.
             const task = this.#recordTask({ account, m, senderEmail })
             newTasks.push(task)
-            out.tasks.push({ id: task.id, from: task.from, subject: task.subject })
+            out.tasks.push({ id: task.id, from: task.from, fromName: task.fromName ?? '', subject: task.subject })
             processKey(); continue
           }
           const campaign = this.#state.campaigns[target.campaignId]
@@ -1276,7 +1291,7 @@ export class DotmailEngine {
           if (!campaign || !original) {
             const task = this.#recordTask({ account, m, senderEmail })
             newTasks.push(task)
-            out.tasks.push({ id: task.id, from: task.from, subject: task.subject })
+            out.tasks.push({ id: task.id, from: task.from, fromName: task.fromName ?? '', subject: task.subject })
             processKey(); continue
           }
           // A reply from the owner (or a trusted sender) is an instruction, not
@@ -1285,7 +1300,7 @@ export class DotmailEngine {
           if (this.#isOwner(account, senderEmail)) {
             const task = this.#recordTask({ account, m, senderEmail })
             newTasks.push(task)
-            out.tasks.push({ id: task.id, from: task.from, subject: task.subject })
+            out.tasks.push({ id: task.id, from: task.from, fromName: task.fromName ?? '', subject: task.subject })
             processKey(); continue
           }
           const now = this.clock()
@@ -1445,6 +1460,9 @@ export class DotmailEngine {
       // Remembering earlier exchanges with the same person is what makes a
       // reply feel like an assistant rather than a stranger.
       memory: raw.memory === undefined ? true : raw.memory !== false,
+      // Announcing a new letter in the chat is off by default: the panel is
+      // already the mailbox, and a chat that pings on every newsletter is noise.
+      notifyChat: raw.notifyChat === undefined ? false : raw.notifyChat === true,
       updatedAt: raw.updatedAt ?? null,
     }
   }
@@ -1469,6 +1487,7 @@ export class DotmailEngine {
         autoReplyDaily: assistant.autoReplyDaily,
         disclosure: assistant.disclosure,
         memory: assistant.memory,
+        notifyChat: assistant.notifyChat,
         selfIntro: assistant.selfIntro,
       }
     })
@@ -1498,6 +1517,7 @@ export class DotmailEngine {
       if (patch.trustedSenders !== undefined) normalizeTrustedSenders(patch.trustedSenders)
       if (patch.draftFirst !== undefined && typeof patch.draftFirst !== 'boolean') fail('INVALID_INPUT', 'draftFirst must be true or false')
       if (patch.memory !== undefined && typeof patch.memory !== 'boolean') fail('INVALID_INPUT', 'memory must be true or false')
+      if (patch.notifyChat !== undefined && typeof patch.notifyChat !== 'boolean') fail('INVALID_INPUT', 'notifyChat must be true or false')
 
       this.#state.assistants ??= {}
       const current = this.assistantFor(accountId)
@@ -1510,6 +1530,7 @@ export class DotmailEngine {
         autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
         disclosure: patch.disclosure ?? current.disclosure,
         memory: patch.memory ?? current.memory,
+        notifyChat: patch.notifyChat ?? current.notifyChat,
         trustedSenders: patch.trustedSenders === undefined ? current.trustedSenders : normalizeTrustedSenders(patch.trustedSenders),
         updatedAt: new Date(this.clock()).toISOString(),
       }
@@ -2026,8 +2047,28 @@ export class DotmailEngine {
   }
 
   /** One list for the panel: everything received and everything sent. */
-  listMessages({ accountId, limit = 50 } = {}) {
+  /**
+   * The combined received/sent timeline, newest first.
+   *
+   * It is a log, not a report: people look for one letter they half remember.
+   * `query` matches the peer address, peer name and subject. Paging walks
+   * older records with the opaque `nextBefore` cursor; `total` is the match
+   * count before paging, so the UI can say "30 of 240" instead of pretending
+   * the list is complete.
+   *
+   * The cursor is (timestamp, id), never the timestamp alone: a received
+   * letter and its reply can share one millisecond, and a plain timestamp
+   * boundary would silently drop whichever of the two fell on the next page.
+   */
+  listMessages({ accountId, limit = 50, query, before, beforeId, direction } = {}) {
     const max = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 50, 200))
+    if (direction !== undefined && !['in', 'out'].includes(direction)) {
+      fail('INVALID_INPUT', 'direction must be in or out')
+    }
+    const needle = String(query ?? '').trim().toLowerCase()
+    const cursor = Number.isFinite(before)
+      ? { at: Number(before), id: typeof beforeId === 'string' ? beforeId : null }
+      : null
     const inbound = Object.values(this.#state.tasks ?? {})
       .filter(t => accountId === undefined || t.accountId === accountId)
       .map(t => ({
@@ -2041,7 +2082,20 @@ export class DotmailEngine {
         id: m.id, direction: 'out', accountId: m.accountId, peer: m.to,
         subject: m.subject ?? '', at: m.at, status: 'accepted', kind: m.kind ?? 'reply',
       }))
-    return [...inbound, ...outbound].sort((a, b) => b.at - a.at).slice(0, max)
+    const matched = [...inbound, ...outbound]
+      .filter(row => direction === undefined || row.direction === direction)
+      .filter(row => !needle || [row.peer, row.peerName, row.subject]
+        .some(field => String(field ?? '').toLowerCase().includes(needle)))
+      .sort(newestFirst)
+    const page = cursor === null ? matched : matched.filter(row => olderThan(row, cursor))
+    const rows = page.slice(0, max)
+    const last = rows[rows.length - 1]
+    return {
+      messages: rows,
+      total: matched.length,
+      hasMore: page.length > rows.length,
+      nextBefore: page.length > rows.length && last ? { at: last.at, id: last.id } : null,
+    }
   }
 
   async deleteMessage({ id } = {}) {

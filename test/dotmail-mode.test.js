@@ -260,13 +260,15 @@ test('recent emails list both directions, and deleting a record removes only the
   await withInbound(m, incoming({ uid: 51 }))
 
   const list = m.engine.listMessages({ limit: 20 })
-  assert.equal(list.length, 2, JSON.stringify(list.map(x => x.direction)))
-  assert.deepEqual(list.map(x => x.direction).sort(), ['in', 'out'], 'both directions are listed')
+  assert.equal(list.messages.length, 2, JSON.stringify(list.messages.map(x => x.direction)))
+  assert.deepEqual(list.messages.map(x => x.direction).sort(), ['in', 'out'], 'both directions are listed')
+  assert.equal(list.total, 2, 'the total counts matches before paging')
+  assert.equal(list.hasMore, false)
 
-  const inbound = list.find(x => x.direction === 'in')
+  const inbound = list.messages.find(x => x.direction === 'in')
   const removed = await m.engine.deleteMessage({ id: inbound.id })
   assert.equal(removed.deleted, true)
-  assert.equal(m.engine.listMessages({ limit: 20 }).length, 1)
+  assert.equal(m.engine.listMessages({ limit: 20 }).messages.length, 1)
   assert.equal(m.engine.listTasks({}).length, 0, 'the task is gone too')
 })
 
@@ -312,4 +314,69 @@ test('a trusted sender replying into a thread is an instruction, not an outreach
   assert.equal(out.tasks.length, 1, 'filed as a task')
   assert.equal(out.autoReplied.length, 1, 'the assistant answered it per its own mode')
   assert.deepEqual(m.smtp.sent[1].to, ['alice@example.test'])
+})
+
+test('recent messages can be searched, filtered by direction and paged without losing rows', async () => {
+  const m = makeEngine({ composer: fakeComposer({ body: '收到。' }) })
+  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: ['alice@example.test'] })
+  // Four inbound letters, each from a distinct sender, one second apart.
+  for (const [index, address] of ['alice@example.test', 'bob@example.test', 'carol@example.test', 'dave@example.test'].entries()) {
+    await withInbound(m, incoming({
+      uid: 60 + index,
+      messageId: `<note-${index}@example.test>`,
+      from: [{ address, name: address.split('@')[0] }],
+      subject: `Question ${index}`,
+      text: 'Could you answer this?',
+    }))
+    m.advance(1000)
+  }
+
+  const all = m.engine.listMessages({ limit: 200 })
+  assert.equal(all.total, 8, 'four in, four out')
+  assert.equal(all.hasMore, false)
+
+  // Search is case-insensitive and covers address, name and subject.
+  assert.equal(m.engine.listMessages({ query: 'BOB' }).total, 2, 'bob in and the reply to bob')
+  assert.equal(m.engine.listMessages({ query: 'question 2' }).total, 2)
+  assert.equal(m.engine.listMessages({ query: 'nobody' }).total, 0)
+
+  // Direction filtering composes with the search.
+  assert.equal(m.engine.listMessages({ query: 'carol', direction: 'out' }).total, 1)
+  assert.equal(m.engine.listMessages({ direction: 'in' }).total, 4)
+
+  // Paging walks the whole log exactly once: no row skipped, none repeated.
+  const seen = []
+  let cursor = null
+  let guard = 0
+  for (;;) {
+    const page = m.engine.listMessages({
+      limit: 3,
+      ...(cursor === null ? {} : { before: cursor.at, beforeId: cursor.id }),
+    })
+    seen.push(...page.messages.map(x => x.id))
+    if (!page.hasMore) break
+    cursor = page.nextBefore
+    assert.ok(++guard < 10, 'paging terminates')
+  }
+  assert.equal(seen.length, 8)
+  assert.equal(new Set(seen).size, 8, 'no record appears on two pages')
+  assert.equal(seen[0], all.messages[0].id, 'the first page starts at the newest record')
+
+  assert.throws(() => m.engine.listMessages({ direction: 'sideways' }), /direction must be in or out/)
+})
+
+test('the chat nudge is off by default and follows the per-mailbox switch', async () => {
+  const m = makeEngine()
+  // Default: nothing is announced, so a fresh install does not start waking the
+  // conversation on every newsletter.
+  assert.equal(m.engine.assistantFor('test').notifyChat, false)
+
+  const on = await m.engine.updateAssistantSettings('test', { notifyChat: true })
+  assert.equal(on.notifyChat, true)
+  assert.equal(m.engine.listAssistants().find(x => x.accountId === 'test').notifyChat, true)
+
+  const off = await m.engine.updateAssistantSettings('test', { notifyChat: false })
+  assert.equal(off.notifyChat, false)
+
+  await assert.rejects(() => m.engine.updateAssistantSettings('test', { notifyChat: 'yes' }), /notifyChat must be true or false/)
 })

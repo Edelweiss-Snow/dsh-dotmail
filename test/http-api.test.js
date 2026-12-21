@@ -39,6 +39,7 @@ function fakeEngine(overrides = {}) {
     addRecipients: async (input) => { calls.push(['addRecipients', input]); return { added: input.recipients, skipped: [] } },
     syncInbox: async () => ({ accounts: [] }),
     readReply: async ({ replyId }) => ({ id: replyId, text: 'hello' }),
+    listMessages: input => { calls.push(['listMessages', input]); return { messages: [], total: 0, hasMore: false, nextBefore: null } },
     proposeReply: async (input) => { calls.push(['proposeReply', input]); return { status: 'draft' } },
     suppress: async () => ({ suppressed: true }),
     verifyAccount: async () => ({ ok: true, checked: {} }),
@@ -159,4 +160,69 @@ test('same-origin check rejects purpose-built CSRF shapes', () => {
   assert.equal(trustedRequest({ headers: { host: '127.0.0.1:1', origin: 'http://localhost:1' } }), false)
   assert.equal(trustedRequest({ headers: { host: '127.0.0.1:1', 'sec-fetch-site': 'cross-site' } }), false)
   assert.equal(trustedRequest({ headers: {} }), false)
+})
+
+test('messages/list forwards search and paging, and rejects malformed filters', async () => {
+  const engine = fakeEngine()
+  const handler = createDotmailHttpHandler({ engine })
+
+  const searched = await call(handler, {
+    method: 'POST', url: '/api/dotmail/messages/list',
+    body: { query: 'alice', direction: 'in', limit: 10 },
+    headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(searched.status, 200, searched.json?.error?.message)
+  const forwarded = engine.calls.find(c => c[0] === 'listMessages')[1]
+  assert.equal(forwarded.query, 'alice')
+  assert.equal(forwarded.direction, 'in')
+  assert.equal(forwarded.limit, 10)
+
+  const paged = await call(handler, {
+    method: 'POST', url: '/api/dotmail/messages/list',
+    body: { before: 1766000000000, beforeId: 'task:t9' }, headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(paged.status, 200)
+  const cursorArg = engine.calls.filter(c => c[0] === 'listMessages').at(-1)[1]
+  assert.equal(cursorArg.before, 1766000000000)
+  assert.equal(cursorArg.beforeId, 'task:t9')
+
+  // A bad filter is refused instead of silently returning the whole mailbox.
+  for (const body of [{ direction: 'sideways' }, { before: -1 }, { query: 42 }, { beforeId: '' }]) {
+    const bad = await call(handler, {
+      method: 'POST', url: '/api/dotmail/messages/list', body,
+      headers: { 'content-type': 'application/json' },
+    })
+    assert.equal(bad.status, 400, JSON.stringify(body))
+  }
+})
+
+test('GET state carries the first recent page plus its match count', async () => {
+  const engine = fakeEngine()
+  engine.listMessages = input => {
+    engine.calls.push(['listMessages', input])
+    return { messages: [{ id: 'task:t1', direction: 'in', peer: 'a@example.test', subject: 's', at: 1 }], total: 7, hasMore: true, nextBefore: 1 }
+  }
+  const handler = createDotmailHttpHandler({ engine })
+  const state = await call(handler, { url: '/api/dotmail/state' })
+  assert.equal(state.status, 200, state.json?.error?.message)
+  assert.equal(state.json.data.messages.length, 1)
+  assert.equal(state.json.data.messagesTotal, 7)
+  assert.equal(state.json.data.messagesHasMore, true)
+})
+
+test('settings/save lets a mailbox turn the chat nudge on and off', async () => {
+  const saved = []
+  const engine = fakeEngine({
+    updateSettings: async () => ({}),
+    updateAssistantSettings: async (accountId, patch) => { saved.push([accountId, patch]); return { accountId, ...patch } },
+  })
+  const handler = createDotmailHttpHandler({ engine })
+
+  const res = await call(handler, {
+    method: 'POST', url: '/api/dotmail/settings/save',
+    body: { accountId: 'work', notifyChat: true },
+    headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(res.status, 200, res.json?.error?.message)
+  assert.deepEqual(saved, [['work', { notifyChat: true }]], 'the new switch reaches the assistant settings')
 })

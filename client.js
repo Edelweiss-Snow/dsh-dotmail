@@ -24,6 +24,15 @@ window.__ModuleLoader__.load({
       recentTitle: '最近邮件',
       recentHelp: '助手收到和发出的每一封。删除只影响这里的记录，已经发出的信收不回来。',
       recentEmpty: '还没有收发记录。',
+      recentSearchPh: '按地址、名字或主题搜索',
+      recentSearch: '搜索',
+      recentAll: '全部',
+      recentOnlyIn: '只看收到',
+      recentOnlyOut: '只看发出',
+      recentNoMatch: '没有匹配的记录。',
+      recentCount: '共 {n} 条',
+      recentShown: '显示 {shown}/{total}',
+      recentMore: '加载更早的记录',
       dirIn: '收到',
       dirOut: '发出',
       confirmDeleteMail: '删除这条记录？已发出的邮件对方仍然收得到。',
@@ -31,6 +40,7 @@ window.__ModuleLoader__.load({
       draftOnlyLabel: '这封只写草稿，不要自动发',
       draftFirstLabel: '新来信先写草稿，不直接发出',
       memoryLabel: '回信时参考这件事之前的往来（同一主题，不混别的事）',
+      notifyChatLabel: '有新的来信时在聊天里提醒我（默认关，面板里一样看得到）',
       trustedLabel: '谁算你本人',
       trustedHelp: '这些地址发来的信，助手当成你自己在交代事情。别人的信只是别人来信，不会自动回。每行一个地址。',
       trustedPh: '你自己的其他邮箱，例如 me@qq.com',
@@ -318,12 +328,22 @@ window.__ModuleLoader__.load({
       tabOverview: 'Overview', tabCompose: 'Compose', tabInbox: 'Inbox', tabRecent: 'Recent', tabAccounts: 'Mailbox',
       draftFirstLabel: 'Draft new mail first, never send it directly',
       memoryLabel: 'See earlier mail in this same thread when replying',
+      notifyChatLabel: 'Announce new mail in the chat (off by default; the panel always shows it)',
       trustedLabel: 'Which addresses count as you',
       trustedHelp: 'Mail from these addresses is treated as your own instruction. Anyone else\'s mail is only material and is not answered automatically. One address per line.',
       trustedPh: 'Your other mailbox, e.g. me@qq.com',
       recentTitle: 'Recent emails',
       recentHelp: 'Everything the assistant received and sent. Deleting only removes this record; sent mail cannot be recalled.',
       recentEmpty: 'Nothing yet.',
+      recentSearchPh: 'Search address, name or subject',
+      recentSearch: 'Search',
+      recentAll: 'All',
+      recentOnlyIn: 'Received only',
+      recentOnlyOut: 'Sent only',
+      recentNoMatch: 'No matching records.',
+      recentCount: '{n} in total',
+      recentShown: 'Showing {shown}/{total}',
+      recentMore: 'Load older records',
       dirIn: 'In', dirOut: 'Out',
       confirmDeleteMail: 'Delete this record? Mail already sent still reaches the other side.',
       deleteRecord: 'Delete',
@@ -574,6 +594,7 @@ window.__ModuleLoader__.load({
         setAccountPaused: body => request('accounts/pause', body),
         sendSelfTest: body => request('selftest', body),
         deleteMessage: body => request('messages/delete', body),
+        listMessages: body => request('messages/list', body),
         setTaskDraftOnly: body => request('tasks/draft', body),
         readAttachment: body => request('tasks/attachment', body),
         blockSender: body => request('blocked/add', body),
@@ -1501,27 +1522,81 @@ window.__ModuleLoader__.load({
     }
 
     function RecentEmails({ api, t, state, onChanged }) {
-      const rows = state?.messages ?? []
+      // The overview already carries the newest page. Search and "load older"
+      // ask the engine, because filtering an array that was truncated to 30 is
+      // how a mailbox appears to be missing mail it actually has.
+      const first = state?.messages ?? []
+      const [rows, setRows] = useState(first)
+      const [total, setTotal] = useState(state?.messagesTotal ?? first.length)
+      const [hasMore, setHasMore] = useState(Boolean(state?.messagesHasMore))
+      const [cursor, setCursor] = useState(null)
+      const [query, setQuery] = useState('')
+      const [direction, setDirection] = useState('')
       const [busy, setBusy] = useState('')
       const [error, setError] = useState('')
+      const PAGE = 30
+
+      const load = async ({ append = false, q = query, dir = direction, from = null } = {}) => {
+        setBusy(append ? 'more' : 'search'); setError('')
+        try {
+          // The cursor is a {at,id} pair: a received letter and its reply can
+          // share one millisecond, and a timestamp alone would drop one of them.
+          const page = await api.listMessages({
+            limit: PAGE,
+            ...(q.trim() ? { query: q.trim() } : {}),
+            ...(dir ? { direction: dir } : {}),
+            ...(from ? { before: from.at, beforeId: from.id } : {}),
+          })
+          setRows(prev => append ? [...prev, ...page.messages] : page.messages)
+          setTotal(page.total)
+          setHasMore(page.hasMore)
+          setCursor(page.nextBefore)
+        } catch (e) { setError(e.message) } finally { setBusy('') }
+      }
+      const search = e => { e?.preventDefault?.(); load({ q: query, dir: direction }) }
+      const changeDirection = value => { setDirection(value); load({ q: query, dir: value }) }
       const remove = async (row) => {
         if (!window.confirm(t('confirmDeleteMail'))) return
         setBusy(row.id)
-        try { await api.deleteMessage({ id: row.id }); onChanged?.() } catch (e) { setError(e.message) } finally { setBusy('') }
+        try {
+          await api.deleteMessage({ id: row.id })
+          setRows(prev => prev.filter(x => x.id !== row.id))
+          setTotal(n => Math.max(0, n - 1))
+          onChanged?.()
+        } catch (e) { setError(e.message) } finally { setBusy('') }
       }
+      const filtered = Boolean(query.trim()) || Boolean(direction)
       return h('div', { className: 'dm-stack' },
         h(ErrorNote, { error, onClose: () => setError('') }),
         h(Card, { title: t('recentTitle') },
           h('p', { className: 'dm-help' }, t('recentHelp')),
+          h('form', { className: 'dm-row', onSubmit: search },
+            h('input', {
+              className: 'dm-input', type: 'search', value: query,
+              placeholder: t('recentSearchPh'), 'aria-label': t('recentSearchPh'),
+              onChange: e => setQuery(e.target.value),
+            }),
+            h(Button, { kind: 'primary', disabled: busy !== '', type: 'submit' }, t('recentSearch'))),
+          h('div', { className: 'dm-row' },
+            h(Button, { kind: direction === '' ? 'primary' : 'ghost', onClick: () => changeDirection('') }, t('recentAll')),
+            h(Button, { kind: direction === 'in' ? 'primary' : 'ghost', onClick: () => changeDirection('in') }, t('recentOnlyIn')),
+            h(Button, { kind: direction === 'out' ? 'primary' : 'ghost', onClick: () => changeDirection('out') }, t('recentOnlyOut'))),
+          h('p', { className: 'dm-help' }, filtered
+            ? t('recentShown').replace('{shown}', rows.length).replace('{total}', total)
+            : t('recentCount').replace('{n}', total)),
           rows.length === 0
-            ? h('div', { className: 'dm-empty' }, t('recentEmpty'))
+            ? h('div', { className: 'dm-empty' }, filtered ? t('recentNoMatch') : t('recentEmpty'))
             : h('div', { className: 'dm-list' }, rows.map(row => h('div', { className: 'dm-list-row', key: row.id },
               h('div', { className: 'dm-list-main' },
                 h('strong', null, `${row.direction === 'in' ? '←' : '→'} ${row.peerName ? `${row.peerName} · ` : ''}${row.peer}`),
                 h('span', { className: 'dm-muted' }, `${row.subject || t('noSubject')} · ${fmtTime(row.at)}`)),
               h('div', { className: 'dm-badges' },
                 h(Badge, { tone: row.direction === 'in' ? 'info' : 'good' }, row.direction === 'in' ? t('dirIn') : t('dirOut')),
-                h(Button, { kind: 'ghost', disabled: busy === row.id, onClick: () => remove(row) }, t('deleteRecord'))))))))
+                h(Button, { kind: 'ghost', disabled: busy === row.id, onClick: () => remove(row) }, t('deleteRecord')))))),
+          hasMore
+            ? h('div', { className: 'dm-row' },
+              h(Button, { kind: 'default', disabled: busy !== '', onClick: () => load({ append: true, from: cursor }) }, t('recentMore')))
+            : null))
     }
 
     function Inbox({ api, t, state, onError }) {
@@ -1696,6 +1771,7 @@ window.__ModuleLoader__.load({
         disclosure: current?.disclosure !== false,
         draftFirst: current?.draftFirst === true,
         memory: current?.memory !== false,
+        notifyChat: current?.notifyChat === true,
         ownerEmail: (current?.trustedSenders ?? []).join(', '),
       })
       const [form, setForm] = useState(initial)
@@ -1758,6 +1834,9 @@ window.__ModuleLoader__.load({
           h('label', { className: 'dm-inline' },
             h('input', { type: 'checkbox', checked: form.memory, onChange: e => set({ memory: e.target.checked }) }),
             h('span', null, t('memoryLabel'))),
+          h('label', { className: 'dm-inline' },
+            h('input', { type: 'checkbox', checked: form.notifyChat, onChange: e => set({ notifyChat: e.target.checked }) }),
+            h('span', null, t('notifyChatLabel'))),
           h(Field, { label: t('ownerWhoLabel'), help: t('ownerWhoHelp') },
             h('input', {
               value: form.ownerEmail, placeholder: '1759279542@qq.com', autoComplete: 'email',

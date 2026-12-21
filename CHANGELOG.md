@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — 2026-12-21
+
+收件箱只有「最近 30 条」，想看某个人的来信只能自己翻；新邮件到了，聊天里也没人提一句。
+
+- **收件箱可搜索、可筛选、可往前翻**：`dotmail_list_messages` 与面板 `messages/list` 新增 `query`（发件人 / 账号 / 主题，不区分大小写）、`direction`（`in`｜`out`，非法值报 `INVALID_INPUT`）、`before` + `beforeId`，返回 `{ messages, total, hasMore, nextBefore }`。**游标是 `(时间, id)` 复合键**：只按时间戳翻页时，同一毫秒到达的两封会在页边界被漏掉（实测 6 条翻完只剩 8 条中的 6 条，改成复合游标后 8/8）；`nextBefore` 直接可回传。过滤在引擎里做，面板不是对已截断的 30 条数组做本地过滤——那会把「搜不到」错报成「没有这封信」。
+- **概览页给的是真数**：`GET state` 改用第一页 + `messagesTotal`/`messagesHasMore`，面板显示「共 N 封，显示前 M 封」，不再让截断的数组冒充全部。
+- **新来信可在聊天里提醒**（可选，每个邮箱独立开关，默认**关**）：助手设置里新增 `notifyChat`，开启后新邮件变成 inbox 任务时，插件通过 `createUserMessage` + `agent.followup` 往当前会话追加一条纯文本提醒。它只写发件人和主题，**不带正文、不带附件**，并明确要求「只在用户要求时读取，不要自行发送/批准/回复」——一条把所有上下文都塞进来的提醒等于替用户点了一次回信。用 `followup` 而不是插队，所以不会打断正在进行的回合。**默认关**，因为面板本身就是信箱，逐封弹提醒是噪音；推送失败、宿主没有 agent 服务、`followup` 抛错都只写一行日志，收信循环照常跑。子代理会话（`origin: subagent`/`side`）不接收提醒，最多合并 20 条，避免一次收到几百封信变成几百个回合。
+- 测试：149 pass（新增 `test/notify.test.js` 5 项固化上述口径：文案含禁止擅自回复、无 agent/抛错/`followup` 出错都不打断收取、突发合并只留首尾、只有变成任务的来信才提醒；`notifyChat` 的默认值、开关与非法值各有断言）。
+
 ## 0.4.9 — 2026-12-21
 
 A letter that bounced still said 「已发送」, a newsletter written only in HTML arrived blank, and 抄送我 covered replies but not outreach.

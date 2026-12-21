@@ -136,10 +136,18 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         const settings = engine.settings ?? null
         const assistant = typeof engine.assistantStatus === 'function' ? engine.assistantStatus() : null
         const assistants = typeof engine.listAssistants === 'function' ? engine.listAssistants() : []
-        const messages = typeof engine.listMessages === 'function' ? engine.listMessages({ limit: 30 }) : []
+        // The first page is enough for the overview card; the panel asks for
+        // its own pages through messages/list so search and paging share the
+        // engine's rules instead of filtering a pre-truncated array.
+        const recent = typeof engine.listMessages === 'function' ? engine.listMessages({ limit: 30 }) : null
+        const messages = recent?.messages ?? []
         const inboxCheckedAt = engine.inboxCheckedAt?.() ?? null
         const blocked = typeof engine.listSuppressed === 'function' ? engine.listSuppressed() : []
-        const data = { accounts, campaigns, replies, counts, rules, tasks, messages, blocked, settings, assistants, assistant, inboxCheckedAt, doctor, serverNow: new Date().toISOString() }
+        const data = {
+          accounts, campaigns, replies, counts, rules, tasks, messages, blocked, settings,
+          assistants, assistant, inboxCheckedAt, doctor, serverNow: new Date().toISOString(),
+          messagesTotal: recent?.total ?? messages.length, messagesHasMore: Boolean(recent?.hasMore),
+        }
         return sendOk(res, data)
       }
       const body = await readJson(req, route === 'attachments/upload' ? UPLOAD_BODY_LIMIT : BODY_LIMIT)
@@ -200,7 +208,7 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (body.accountId !== undefined && typeof engine.updateAssistantSettings === 'function') {
           if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId must be a mailbox id')
           const patch = {}
-          for (const key of ['name', 'selfIntro', 'replyMode', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure', 'draftFirst', 'memory', 'trustedSenders']) {
+          for (const key of ['name', 'selfIntro', 'replyMode', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure', 'draftFirst', 'memory', 'notifyChat', 'trustedSenders']) {
             if (body[key] !== undefined) patch[key] = body[key]
           }
           return sendOk(res, await engine.updateAssistantSettings(body.accountId, patch))
@@ -235,6 +243,24 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (typeof engine.deleteMessage !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Recent messages are not available')
         if (typeof body.id !== 'string' || !body.id) fail('INVALID_INPUT', 'id is required')
         return sendOk(res, await engine.deleteMessage({ id: body.id }))
+      }
+      if (route === 'messages/list') {
+        if (typeof engine.listMessages !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Recent messages are not available')
+        if (body.query !== undefined && typeof body.query !== 'string') fail('INVALID_INPUT', 'query must be a string')
+        if (body.accountId !== undefined && typeof body.accountId !== 'string') fail('INVALID_INPUT', 'accountId must be a string')
+        if (body.direction !== undefined && !['in', 'out'].includes(body.direction)) fail('INVALID_INPUT', 'direction must be in or out')
+        if (body.before !== undefined && (!Number.isFinite(body.before) || body.before <= 0)) fail('INVALID_INPUT', 'before must be a positive timestamp')
+        if (body.beforeId !== undefined && (typeof body.beforeId !== 'string' || !body.beforeId)) fail('INVALID_INPUT', 'beforeId must be a non-empty record id')
+        // Search and paging share the engine's own rules, so the panel and the
+        // model can never see two different versions of the same log.
+        return sendOk(res, engine.listMessages({
+          ...(body.accountId ? { accountId: body.accountId } : {}),
+          ...(body.query === undefined ? {} : { query: body.query }),
+          ...(body.direction === undefined ? {} : { direction: body.direction }),
+          ...(body.before === undefined ? {} : { before: body.before }),
+          ...(body.beforeId === undefined ? {} : { beforeId: body.beforeId }),
+          ...(body.limit === undefined ? {} : { limit: Number(body.limit) }),
+        }))
       }
       if (route === 'tasks/draft') {
         if (typeof engine.setTaskDraftOnly !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Draft-only mode is not available')

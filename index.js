@@ -12,6 +12,7 @@ import { createDotmailHttpHandler } from './src/http.js'
 import { uiCredentialRef } from './src/accounts.js'
 import { AttachmentStore } from './src/attachments.js'
 import { createComposer } from './src/assistant.js'
+import { createChatNotifier, notifiedFrom } from './src/notify.js'
 
 export const name = 'dsh-dotmail'
 export const inject = ['tools', 'credentials', 'userQuestions', 'systemPrompt', 'webServer']
@@ -249,6 +250,34 @@ export function apply(ctx, config) {
   // way a desktop mail client does. A slow safety poll covers a server that
   // will not hold an idle connection. Nothing is sent from here; the reply
   // still follows the assistant's own mode.
+  // One live conversation to nudge. The newest non-subagent agent that is not
+  // a fork of somebody else's work is the one the user is looking at; a
+  // subagent's chat must never receive the owner's mail.
+  const chatAgent = () => {
+    // `agents` is optional: a host without the agent service still runs the
+    // mailbox, it just has no conversation to nudge.
+    const agents = typeof ctx.get === 'function' ? ctx.get('agents') : undefined
+    if (!agents || typeof agents.list !== 'function') return undefined
+    const candidates = agents.list().filter(agent => {
+      const header = agent?.session?.header
+      return header && header.origin !== 'subagent' && header.origin !== 'side'
+    })
+    return candidates[candidates.length - 1]
+  }
+  // The nudge is opt-in per assistant (notifyChat); when it is off the panel is
+  // still the mailbox and nothing is queued.
+  const notifier = createChatNotifier({ getAgent: chatAgent })
+  const announce = accountId => result => {
+    try {
+      if (!engine.assistantFor(accountId).notifyChat) return
+      const entries = notifiedFrom(result)
+      if (entries.length === 0) return
+      for (const entry of entries) notifier.notify({ ...entry, accountId })
+    } catch (error) {
+      console.warn(`[dotmail] chat notify skipped: ${oneLine(error?.message ?? error).slice(0, 200)}`)
+    }
+  }
+
   const POLL_INTERVAL_MS = 5 * 60_000
   const sleep = ms => new Promise(resolve => { const timer = setTimeout(resolve, ms); if (typeof timer.unref === 'function') timer.unref() })
   ctx.effect(() => {
@@ -266,9 +295,11 @@ export function apply(ctx, config) {
           }
           await inbox.waitForMail({ account, password: account.password, signal: controller.signal })
           if (stopped) break
-          await engine.syncInbox({ accountId }).catch(error => {
-            console.warn(`[dotmail] inbox read failed: ${oneLine(error?.message ?? error).slice(0, 300)}`)
-          })
+          await engine.syncInbox({ accountId })
+            .then(announce(accountId))
+            .catch(error => {
+              console.warn(`[dotmail] inbox read failed: ${oneLine(error?.message ?? error).slice(0, 300)}`)
+            })
           await sleep(1_000)
         } catch (error) {
           if (stopped) break
@@ -279,7 +310,15 @@ export function apply(ctx, config) {
     }
 
     const tick = async () => {
-      try { await engine.syncInbox({}) } catch (error) {
+      try {
+        const result = await engine.syncInbox({})
+        // A multi-account sweep reports tasks per account, so each account's
+        // own switch decides whether its mail is announced.
+        for (const accountId of new Set((result?.accounts ?? []).map(x => x.accountId))) {
+          const own = result.accounts.filter(x => x.accountId === accountId)
+          announce(accountId)({ tasks: own.flatMap(x => x.tasks ?? []) })
+        }
+      } catch (error) {
         console.warn(`[dotmail] safety poll failed: ${oneLine(error?.message ?? error).slice(0, 300)}`)
       }
     }

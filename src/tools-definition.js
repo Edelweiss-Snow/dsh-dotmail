@@ -90,8 +90,13 @@ export function defineDotmailTools(engine) {
     }, engine.proposeReply.bind(engine))),
     wrap(tool('dotmail_test_model', 'Check that the assistant can actually write a reply with the current default model: one model call, no mail sent, nothing stored. Use it when an automatic reply fails so the real error is visible. ' + NO_SEND_NOTE, {},
       async () => engine.testComposer())),
-    wrap(tool('dotmail_list_messages', 'List the recent received and sent messages (id, direction, peer, subject, time). Deleting one record only removes the local record; sent mail cannot be recalled. ' + NO_SEND_NOTE, {
-      accountId: ACCOUNT_PROP, limit: { type: 'integer', description: '1-200, default 50.' },
+    wrap(tool('dotmail_list_messages', 'Search the recent received and sent messages (id, direction, peer, subject, time), newest first. Pass query to find one message by address, name or subject; pass before and beforeId from nextBefore to read the next older page. Deleting one record only removes the local record; sent mail cannot be recalled. ' + NO_SEND_NOTE, {
+      accountId: ACCOUNT_PROP,
+      query: { type: 'string', description: 'Case-insensitive match on peer address, peer name or subject. Omit for everything.' },
+      direction: { type: 'string', enum: ['in', 'out'], description: 'Only received (in) or only sent (out).' },
+      limit: { type: 'integer', description: '1-200, default 50.' },
+      before: { type: 'number', description: 'Paging cursor timestamp from the previous call nextBefore.at. Pass with beforeId so records sharing a millisecond are neither skipped nor repeated.' },
+      beforeId: { type: 'string', description: 'Paging cursor id from the previous call nextBefore.id.' },
     }, async args => engine.listMessages(args))),
     wrap(tool('dotmail_delete_message', 'Delete one message record from the local recent-messages list. This never recalls an email already sent to someone. ' + NO_SEND_NOTE, {
       id: { type: 'string', required: true, description: 'Message id from dotmail_list_messages (task:… for received, mail_… for sent).' },
