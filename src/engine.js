@@ -1396,7 +1396,7 @@ export class DotmailEngine {
         fail('INVALID_INPUT', 'permissionMode must be A (always ask), B (rules may auto-reply) or C (auto-reply everything)')
       }
       if (patch.replyMode !== undefined && !REPLY_MODES.has(patch.replyMode)) {
-        fail('INVALID_INPUT', 'replyMode must be auto, review or manual')
+        fail('INVALID_INPUT', 'replyMode must be review (answer only what you authorised) or manual (everything waits for you)')
       }
       if (patch.trustedSenders !== undefined) normalizeTrustedSenders(patch.trustedSenders)
       if (patch.draftFirst !== undefined && typeof patch.draftFirst !== 'boolean') fail('INVALID_INPUT', 'draftFirst must be true or false')
@@ -1502,7 +1502,7 @@ export class DotmailEngine {
         fail('INVALID_INPUT', 'permissionMode must be A, B or C')
       }
       if (patch.replyMode !== undefined && !REPLY_MODES.has(patch.replyMode)) {
-        fail('INVALID_INPUT', 'replyMode must be auto (answer everything), review (answer what you authorised) or manual (everything waits for you)')
+        fail('INVALID_INPUT', 'replyMode must be review (answer only what you authorised) or manual (everything waits for you)')
       }
       if (patch.name !== undefined && (typeof patch.name !== 'string' || patch.name.length > 60)) {
         fail('INVALID_INPUT', 'name must be a string under 60 characters')

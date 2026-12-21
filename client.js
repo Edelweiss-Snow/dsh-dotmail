@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
     const zh = {
       panel: 'Dotmail',
       title: 'Dotmail 邮件助手',
-      subtitle: '先看稿、再勾选、才发信。可逐封批准，也可显式批量批准。',
+      subtitle: '先看稿、再勾选、才发信。一次批准只放一封。',
       loading: '正在读取…',
       refresh: '刷新',
       syncInbox: '立刻检查',
