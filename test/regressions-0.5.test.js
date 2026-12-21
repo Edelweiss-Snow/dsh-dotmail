@@ -154,7 +154,8 @@ test('a reply from the panel carries the attachment the human attached', async (
   const { AttachmentStore } = await import('../src/attachments.js')
   const { tempDir } = await import('./helpers.js')
   const m = makeEngine({ attachments: new AttachmentStore(tempDir('dotmail-att')) })
-  await m.engine.updateSettings({ replyMode: 'auto' })
+  await m.engine.updateSettings({ replyMode: 'review' })
+  await m.engine.saveRule({ from: 'alice@example.test', instruction: '应下来' })
   await m.engine.syncInbox({ accountId: 'test' })
   m.inbox.messages.push(incoming({
     uid: 21, messageId: '<ask-1@example.test>', from: [{ address: 'alice@example.test', name: 'Alice' }],

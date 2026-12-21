@@ -280,16 +280,13 @@ window.__ModuleLoader__.load({
       ignoreTask: '忽略这封',
       replyIsThreaded: '回信会接在原邮件线程里，并默认抄送你自己。',
       modeHintInline: '当前是「只回我授权过的」：命中处理原则的信自动回，其余等你确认。',
-      modeHintAuto: '当前是「助手直接回复」：所有真人来信都会自动回，机器来信仍等你确认。',
       taskReplied: '回信已发出',
       taskIgnored: '已忽略',
       assistantTitle: '这个助手怎么回信',
       assistantHelp: '决定别人发邮件给这个邮箱时，助手能不能自己回信。回信内容由助手读信后自己写，不是套模板。',
       replyModeTitle: '助手回复哪些来信？',
-      replyAuto: '助手直接回复',
-      replyAutoHelp: '所有来信都由助手自己读、自己写回信并发出',
       replyReview: '只回我授权过的',
-      replyReviewHelp: '和 Dotmail 原版一致：你事先交代过的（匹配下面的「处理原则」）直接回；没交代过的等你点头',
+      replyReviewHelp: '和 Dotmail 原版一致：你事先交代过的（匹配下面的「处理原则」）直接回；没交代过的等你点头。只有这一种自动回信，没有「全回」',
       replyManual: '全部等我确认',
       replyManualHelp: '助手只整理，不发信；每封都由你点头',
       ccOwnerLabel: '回信时默认抄送我自己',
@@ -523,13 +520,11 @@ window.__ModuleLoader__.load({
       ignoreTask: 'Ignore',
       replyIsThreaded: 'The reply stays in the same thread and copies you by default.',
       modeHintInline: 'Set to "only what I authorised": mail matching a principle answers itself, everything else waits for you.',
-      modeHintAuto: 'Set to "assistant replies by itself": every real person is answered automatically; machine mail still waits.',
       taskReplied: 'Reply sent',
       taskIgnored: 'Ignored',
       assistantTitle: 'How this assistant answers',
       assistantHelp: 'Decides whether the assistant may answer mail on its own. It reads each message and writes the reply itself.',
       replyModeTitle: 'Which messages does the assistant answer?',
-      replyAuto: 'Assistant replies by itself', replyAutoHelp: 'it reads every message, writes the reply and sends it',
       replyReview: 'Only what I authorised', replyReviewHelp: 'as Dotmail does: instructions you already gave (a matching principle below) send straight away; anything else waits for your click',
       replyManual: 'Everything waits for me', replyManualHelp: 'it only prepares; nothing leaves without your click',
       ccOwnerLabel: 'Copy me on every reply',
@@ -1778,9 +1773,7 @@ window.__ModuleLoader__.load({
                 h('p', { className: 'dm-help' }, t('replyIsThreaded')),
                 mode === 'review'
                   ? h('p', { className: 'dm-help' }, t('modeHintInline'))
-                  : mode === 'auto'
-                    ? h('p', { className: 'dm-help' }, t('modeHintAuto'))
-                    : null))))
+                  : null))))
     }
 
     function AssistantSettings({ api, t, state, onChanged }) {
@@ -1819,8 +1812,10 @@ window.__ModuleLoader__.load({
         } catch (e) { setError(e.message) } finally { setBusy('') }
       }
 
+      // No "answer everyone" card: unattended sending always needs a principle
+      // of yours that matches, so a single stray click cannot make the
+      // assistant write to strangers.
       const MODES = [
-        ['auto', t('replyAuto'), t('replyAutoHelp')],
         ['review', t('replyReview'), t('replyReviewHelp')],
         ['manual', t('replyManual'), t('replyManualHelp')],
       ]
@@ -2275,7 +2270,7 @@ window.__ModuleLoader__.load({
 .dm-page .dm-inbox-doc-head h3{margin:0 0 4px;font-size:16px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .dm-page .dm-inbox-body{margin:0;white-space:pre-wrap;font:13.5px/1.75 ui-sans-serif,-apple-system,"PingFang SC",sans-serif;color:var(--dsw-alias-label-primary);max-height:320px;overflow:auto;background:var(--dsw-alias-bg-layer-2);border-radius:10px;padding:12px}
 .dm-page .dm-inbox-reply{border-top:1px solid var(--dsw-alias-border-l1);padding-top:12px;display:flex;flex-direction:column;gap:8px}
-.dm-page .dm-mode-pick{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
+.dm-page .dm-mode-pick{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:10px 0}
 @media (max-width:760px){.dm-page .dm-mode-pick{grid-template-columns:1fr}.dm-page .dm-inbox{grid-template-columns:1fr}}
 .dm-page .dm-mode-card{display:flex;flex-direction:column;gap:3px;text-align:left;padding:10px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:transparent;cursor:pointer;font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dm-page .dm-mode-card strong{font-size:13px;color:var(--dsw-alias-label-primary)}

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { makeEngine, incoming, fakeComposer, fakeInbox } from './helpers.js'
+import { makeEngine, incoming, fakeComposer, fakeInbox, coverWithRule } from './helpers.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const fixture = name => fs.readFileSync(path.join(here, 'fixtures', name))
@@ -50,7 +50,8 @@ test('the panel can read one attachment on demand, and nothing is kept', async (
 test('an automatic reply sees the document, so it can actually compare quotes', async () => {
   const composer = fakeComposer({ body: '两份都看过了。' })
   const m = makeEngine({ inbox: fakeInbox([], { attachments: [QUOTE] }), composer })
-  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: ['boss@example.test'] })
+  await m.engine.updateSettings({ replyMode: 'review', trustedSenders: ['boss@example.test'] })
+  await coverWithRule(m.engine, ['boss@example.test'])
   await taskWith(m, QUOTE, 52)
 
   assert.equal(m.smtp.sent.length, 1)
@@ -62,7 +63,8 @@ test('an automatic reply sees the document, so it can actually compare quotes', 
 test('a message without attachments asks nothing of the mailbox', async () => {
   const composer = fakeComposer({ body: '收到。' })
   const m = makeEngine({ inbox: fakeInbox(), composer })
-  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: ['boss@example.test'] })
+  await m.engine.updateSettings({ replyMode: 'review', trustedSenders: ['boss@example.test'] })
+  await coverWithRule(m.engine, ['boss@example.test'])
   await taskWith(m, { ...QUOTE, filename: 'note.txt' }, 53)
   assert.equal(composer.calls[0].attachments, '')
 })

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { makeEngine, incoming, fakeComposer } from './helpers.js'
+import { makeEngine, incoming, fakeComposer, coverWithRule } from './helpers.js'
 
 /**
  * Context for one reply means this exchange, not a general memory: the letters
@@ -24,7 +24,8 @@ async function mail(m, { uid, from = BOSS, subject, text }) {
 test('a follow-up in the same thread sees the earlier letter and the reply already sent', async () => {
   const composer = fakeComposer({ body: '周五两位靠窗，我记下了。' })
   const m = makeEngine({ composer })
-  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: [BOSS] })
+  await m.engine.updateSettings({ replyMode: 'review', trustedSenders: [BOSS] })
+  await coverWithRule(m.engine, [BOSS])
 
   await mail(m, { uid: 71, subject: '订位', text: '周五晚上两位，靠窗。' })
   await mail(m, { uid: 72, subject: 'Re: 订位', text: '改成三个人。' })
@@ -38,7 +39,8 @@ test('a follow-up in the same thread sees the earlier letter and the reply alrea
 test('a different subject with the same person is a different exchange', async () => {
   const composer = fakeComposer({ body: '好的。' })
   const m = makeEngine({ composer })
-  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: [BOSS] })
+  await m.engine.updateSettings({ replyMode: 'review', trustedSenders: [BOSS] })
+  await coverWithRule(m.engine, [BOSS])
 
   await mail(m, { uid: 73, subject: '订位', text: '周五两位。' })
   await mail(m, { uid: 74, subject: '发票抬头', text: '抬头改成公司。' })
@@ -50,7 +52,8 @@ test('a different subject with the same person is a different exchange', async (
 test('a different person in the same subject is a different exchange', async () => {
   const composer = fakeComposer({ body: '好的。' })
   const m = makeEngine({ composer })
-  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: [BOSS, 'other@example.test'] })
+  await m.engine.updateSettings({ replyMode: 'review', trustedSenders: [BOSS, 'other@example.test'] })
+  await coverWithRule(m.engine, [BOSS, 'other@example.test'])
 
   await mail(m, { uid: 75, subject: '订位', text: '我是老板。' })
   await mail(m, { uid: 76, from: 'other@example.test', subject: 'Re: 订位', text: '我是另一个人。' })
@@ -62,7 +65,8 @@ test('a different person in the same subject is a different exchange', async () 
 test('forward prefixes and full-width colons still count as the same thread', async () => {
   const composer = fakeComposer({ body: '好的。' })
   const m = makeEngine({ composer })
-  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: [BOSS] })
+  await m.engine.updateSettings({ replyMode: 'review', trustedSenders: [BOSS] })
+  await coverWithRule(m.engine, [BOSS])
 
   await mail(m, { uid: 77, subject: '报价单', text: '请看报价。' })
   await mail(m, { uid: 78, subject: '答复：报价单', text: '价格再谈一下。' })
@@ -76,7 +80,8 @@ test('forward prefixes and full-width colons still count as the same thread', as
 test('turning it off sends only the current letter', async () => {
   const composer = fakeComposer({ body: '好的。' })
   const m = makeEngine({ composer })
-  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: [BOSS] })
+  await m.engine.updateSettings({ replyMode: 'review', trustedSenders: [BOSS] })
+  await coverWithRule(m.engine, [BOSS])
   await m.engine.updateAssistantSettings('test', { memory: false })
 
   await mail(m, { uid: 80, subject: '订位', text: '第一封。' })
@@ -96,7 +101,8 @@ test('the switch is exposed so the panel can show and toggle it', async () => {
 test('the quoted excerpt stands in when our own record is missing', async () => {
   const composer = fakeComposer({ body: '好的。' })
   const m = makeEngine({ composer })
-  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: [BOSS] })
+  await m.engine.updateSettings({ replyMode: 'review', trustedSenders: [BOSS] })
+  await coverWithRule(m.engine, [BOSS])
 
   // A thread whose earlier mail this mailbox never saw, only quoted here.
   await mail(m, {

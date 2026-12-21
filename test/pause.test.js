@@ -10,7 +10,8 @@ import { makeEngine, incoming, fakeComposer, campaignWithRecipients, approveNext
 
 test('a paused mailbox neither reads nor sends, and resuming continues where it stopped', async () => {
   const m = makeEngine({ composer: fakeComposer({ body: '收到。' }) })
-  await m.engine.updateSettings({ replyMode: 'auto' })
+  await m.engine.updateSettings({ replyMode: 'review' })
+  await m.engine.saveRule({ from: 'alice@example.test', instruction: '应下来' })
   const c = await campaignWithRecipients(m.engine)
   await approveNext(m.engine, c.id)
 

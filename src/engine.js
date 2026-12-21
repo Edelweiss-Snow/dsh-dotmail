@@ -28,13 +28,21 @@ const TRANSIENT = new Set(['ETIMEDOUT', 'ECONNECTION', 'ECONNRESET', 'ECONNREFUS
 const PENDING = new Set(['draft', 'approved', 'retryable', 'sending'])
 /**
  * How much the assistant may do on its own.
- *   auto   - answer every real person (our original "answers" mode)
  *   review - answer only what the owner already authorised, the model Dotmail
- *            uses: instructions that cover this letter and these recipients
- *            send without a second look, everything else waits for a human
+ *            uses: a standing instruction that covers this letter and these
+ *            recipients sends without a second look; everything else waits
  *   manual - everything waits for a human
+ *
+ * There is deliberately no "answer everyone" mode. It existed briefly and was
+ * removed on request: one stray click on it would have the assistant write to
+ * strangers with nobody reading the letters first. Auto-replying now always
+ * requires a principle the owner wrote, which is also what the original does.
  */
-const REPLY_MODES = new Set(['auto', 'review', 'manual'])
+const REPLY_MODES = new Set(['review', 'manual'])
+// Values stored by earlier versions. `auto` promised "answer everyone", so it
+// migrates to the mode that still needs an instruction: nobody is silently
+// upgraded into sending mail they never authorised.
+const LEGACY_REPLY_MODES = new Map([['auto', 'review']])
 
 /**
  * Newest first, then by id descending. The id is the stable tie-break that lets
@@ -66,6 +74,18 @@ function normalizeTrustedSenders(raw) {
     if (typeof value !== 'string') fail('INVALID_INPUT', 'Each trusted sender must be an email address')
     return normalizeEmail(value)
   }))]
+}
+
+/**
+ * Resolve a stored reply mode. Anything unrecognised - including the retired
+ * `auto`, and the equally retired A/B/C permissionMode - lands on the mode that
+ * still requires an authorising instruction.
+ */
+function migrateReplyMode(value, permissionMode, fallback = 'manual') {
+  if (REPLY_MODES.has(value)) return value
+  if (LEGACY_REPLY_MODES.has(value)) return LEGACY_REPLY_MODES.get(value)
+  if (permissionMode === 'B' || permissionMode === 'C') return 'review'
+  return fallback
 }
 
 function normalizePolicy(input) {
@@ -1381,9 +1401,7 @@ export class DotmailEngine {
       // it answers only what you already authorised (`review`, the model
       // Dotmail uses), or everything waits for you. The old A/B/C values
       // still migrate cleanly.
-      replyMode: ['auto', 'review', 'manual'].includes(s.replyMode)
-        ? s.replyMode
-        : (s.permissionMode === 'C' ? 'auto' : s.permissionMode === 'B' ? 'review' : 'manual'),
+      replyMode: migrateReplyMode(s.replyMode, s.permissionMode),
       ccOwner: s.ccOwner !== false,
       assistantName: typeof s.assistantName === 'string' && s.assistantName.trim() ? oneLine(s.assistantName).slice(0, 60) : 'Dot',
       selfIntro: typeof s.selfIntro === 'string' ? s.selfIntro : '',
@@ -1458,7 +1476,7 @@ export class DotmailEngine {
       name: typeof raw.name === 'string' && raw.name.trim() ? oneLine(raw.name).slice(0, 60) : defaults.assistantName,
       selfIntro: typeof raw.selfIntro === 'string' ? raw.selfIntro : defaults.selfIntro,
       permissionMode: ['A', 'B', 'C'].includes(raw.permissionMode) ? raw.permissionMode : defaults.permissionMode,
-      replyMode: REPLY_MODES.has(raw.replyMode) ? raw.replyMode : defaults.replyMode,
+      replyMode: migrateReplyMode(raw.replyMode, raw.permissionMode, defaults.replyMode),
       ccOwner: raw.ccOwner === undefined ? defaults.ccOwner : raw.ccOwner !== false,
       autoReplyDaily: Number.isInteger(raw.autoReplyDaily) ? raw.autoReplyDaily : defaults.autoReplyDaily,
       trustedSenders: Array.isArray(raw.trustedSenders) ? raw.trustedSenders.slice(0, 20) : defaults.trustedSenders,
@@ -1955,27 +1973,22 @@ export class DotmailEngine {
   /**
    * Decide whether this letter may be answered without a human.
    *
-   * Two states, as you asked: the assistant answers, or everything waits for
-   * you. In "answers" it answers every real person, whether or not you know
-   * them; only machine mail is set aside. The body always comes from the
-   * model, so without one the letter waits rather than getting canned words.
+   * An unattended send needs a principle of yours that matches this letter;
+   * otherwise it waits. Machine mail is set aside in every mode. The body
+   * always comes from the model, so without one the letter waits rather than
+   * getting canned words.
    */
   async #autoReplyPlan(task, account) {
     const settings = this.assistantFor(account.id)
-    // Two states only: the assistant answers by itself, or nothing leaves
-    // without you. A matching instruction shapes *how* it answers, never
-    // whether it may.
     if (settings.replyMode === 'manual') return { auto: false, reason: 'manual' }
     // Bulk and machine mail is not a person writing to you: newsletters,
     // receipts, "do not reply" senders. Answering those is how an assistant
     // ends up in a loop with a robot, so they wait for you instead.
     if (looksAutomated(task)) return { auto: false, reason: 'bulk' }
     const rule = this.matchRule({ accountId: account.id, from: task.from, subject: task.subject, text: task.text })
-    // `review` is Dotmail's auto-review: sending without a fresh approval needs
-    // an instruction of yours that covers this letter. No matching instruction
-    // means the letter waits. `auto` is the older "answer everyone" mode and
-    // deliberately skips this check.
-    if (settings.replyMode === 'review' && !rule) return { auto: false, reason: 'needs_authority' }
+    // Dotmail's auto-review, and now our only auto path: sending without a
+    // fresh approval needs an instruction of yours that covers this letter.
+    if (!rule) return { auto: false, reason: 'needs_authority' }
     if (!this.composer || (typeof this.composer.available === 'function' && !this.composer.available())) {
       return { auto: false, reason: 'no_model' }
     }

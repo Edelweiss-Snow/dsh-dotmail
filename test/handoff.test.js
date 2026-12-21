@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { makeEngine, incoming, fakeComposer } from './helpers.js'
+import { makeEngine, incoming, fakeComposer, coverWithRule } from './helpers.js'
 
 /**
  * Dotmail's three hand-off shapes. The shape decides the recipients of the
@@ -22,7 +22,10 @@ async function withInbound(m, message) {
 async function ready(overrides = {}) {
   const composer = fakeComposer({ body: '好的，我记下了。' })
   const m = makeEngine({ composer })
-  await m.engine.updateSettings({ replyMode: 'auto', trustedSenders: [BOSS] })
+  await m.engine.updateSettings({ replyMode: 'review', trustedSenders: [BOSS] })
+  // The owner's own mail is the authorising instruction; without one the
+  // assistant would wait, which is the point of review mode.
+  await coverWithRule(m.engine, [BOSS])
   Object.assign(m, overrides)
   return m
 }
@@ -79,8 +82,8 @@ test('forwarded mail: people quoted in the body never become recipients', async 
 
 test('a stranger cannot widen the recipients, even with others on the thread', async () => {
   const m = makeEngine({ composer: fakeComposer({ body: '收到。' }) })
-  await m.engine.updateSettings({ replyMode: 'auto' })
-  await m.engine.saveRule({ from: 'stranger@example.test', replyBody: '这类信先应下来。' })
+  await m.engine.updateSettings({ replyMode: 'review' })
+  await m.engine.saveRule({ from: 'stranger@example.test', instruction: '这类信先应下来。' })
   await withInbound(m, incoming({
     uid: 34, from: [{ address: 'stranger@example.test', name: '' }],
     to: [{ address: 'owner@example.test', name: '' }, { address: 'colleague@example.test', name: '' }],

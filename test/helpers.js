@@ -112,6 +112,17 @@ export async function campaignWithRecipients(engine, recipients = [
   return engine.getCampaign({ campaignId: c.id })
 }
 
+/**
+ * Give the assistant a standing instruction covering each of these senders.
+ * Since 0.5.3 nothing is answered without one, so a test that wants an
+ * automatic reply has to say what authorises it - exactly like a user would.
+ */
+export async function coverWithRule(engine, senders = [], extra = {}) {
+  for (const address of senders) {
+    await engine.saveRule({ from: address, instruction: '这类信先应下来，再转告主人。', ...extra })
+  }
+}
+
 export async function approveNext(engine, id, approved = true) {
   const ticket = await engine.buildApprovalTicket({ campaignId: id })
   if (ticket.empty) return { ticket, outcome: null }

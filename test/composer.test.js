@@ -34,7 +34,7 @@ function task(overrides = {}) {
   }
 }
 
-const settings = { assistantName: 'Dot', selfIntro: '我是 Dot。', replyMode: 'auto' }
+const settings = { assistantName: 'Dot', selfIntro: '我是 Dot。', replyMode: 'review' }
 const account = { email: 'owner@example.test' }
 
 test('the request satisfies the DSH message shape', async () => {
