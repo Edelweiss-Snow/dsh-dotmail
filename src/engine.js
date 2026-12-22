@@ -123,9 +123,27 @@ function normalizePolicy(input) {
   return policy
 }
 
+// `{{name}}` is the original slot, but the compose panel inserts the Chinese
+// one: `你好 {{收件人名字}}` reads as a sentence where `{{name}}` reads as code.
+// Both resolve to the same per-recipient value, and a recipient who really has
+// a variable called 收件人名字 keeps it.
+const SLOT_ALIASES = new Map([
+  ['收件人名字', 'name'], ['名字', 'name'], ['姓名', 'name'],
+  ['收件人邮箱', 'email'], ['邮箱', 'email'], ['邮件地址', 'email'],
+])
+// Any run without braces or a line break is a slot: custom variables are as
+// often Chinese (`{{餐厅}}`) as English (`{{venue}}`).
+const SLOT = /\{\{\s*([^{}\r\n]+?)\s*\}\}/g
+
+function slotKey(variables, raw) {
+  if (Object.hasOwn(variables, raw)) return raw
+  return SLOT_ALIASES.get(raw) ?? raw
+}
+
 function render(template, variables, field, singleLine = false) {
-  const value = template.replace(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g, (_, key) => {
-    if (!Object.hasOwn(variables, key)) fail('MISSING_VARIABLE', `No value supplied for template variable {{${key}}} in ${field}`)
+  const value = template.replace(SLOT, (_, raw) => {
+    const key = slotKey(variables, raw)
+    if (!Object.hasOwn(variables, key)) fail('MISSING_VARIABLE', `No value supplied for template variable {{${raw}}} in ${field}`)
     const replacement = String(variables[key])
     return singleLine ? oneLine(replacement) : replacement
   })
@@ -139,7 +157,7 @@ function normalizeVariables(raw) {
   if (entries.length > 50) fail('INVALID_RECIPIENT', 'At most 50 template variables are allowed per recipient')
   const out = {}
   for (const [key, value] of entries) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) fail('INVALID_RECIPIENT', `Bad template variable name: ${key}`)
+    if (!/^[\p{L}\p{N}_][\p{L}\p{N}_-]{0,31}$/u.test(key)) fail('INVALID_RECIPIENT', `Bad template variable name: ${key}`)
     if (typeof value !== 'string' && typeof value !== 'number') {
       fail('INVALID_RECIPIENT', `Template variable ${key} must be a string or number`)
     }

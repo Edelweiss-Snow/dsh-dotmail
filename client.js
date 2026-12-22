@@ -178,13 +178,15 @@ window.__ModuleLoader__.load({
       campaignNameHelp: '只有你看得到的备注，可留空',
       campaignNamePh: '例如：12 月餐厅预约',
       subjectPh: '填写主题',
-      bodyPh: '在这里写正文。想放对方名字，就点下面的「插入名字」。',
-      bodyHelpNew: '写在双花括号里的内容会换成每个人的信息；不用也可以，纯文本照样发。',
+      bodyPh: '在这里写正文。想让信里出现对方的名字，就点下面的「收件人名字」。',
+      bodyHelpNew: '写在双花括号里的内容会换成每个人的信息，例如 {{收件人名字}}；不用也可以，纯文本照样发。',
       insertVar: '插入：',
       varName: '收件人名字',
       varEmail: '收件人邮箱',
       varCustom: '其他信息…',
-      customVarPrompt: '变量名（字母或数字，例如 venue）',
+      customVarPrompt: '变量名（例如 venue、餐厅）',
+      varsUsed: '逐人替换：',
+      varNoSample: '第一个收件人还没填',
       previewTitle: '对方实际会看到',
       previewNote: '按第一位收件人预览',
       previewToggle: '预览效果',
@@ -433,12 +435,14 @@ window.__ModuleLoader__.load({
       campaignNamePh: 'e.g. December restaurant outreach',
       subjectPh: 'Subject line',
       bodyPh: 'Write the body here. Use the buttons below to drop in the recipient name.',
-      bodyHelpNew: 'Anything in double braces is replaced per recipient. Plain text works too.',
+      bodyHelpNew: 'Anything in double braces is replaced per recipient, e.g. {{收件人名字}}. Plain text works too.',
       insertVar: 'Insert:',
       varName: 'recipient name',
       varEmail: 'recipient email',
       varCustom: 'another variable…',
-      customVarPrompt: 'Variable name (letters/digits, e.g. venue)',
+      customVarPrompt: 'Variable name (e.g. venue, 餐厅)',
+      varsUsed: 'Replaced per recipient:',
+      varNoSample: 'first recipient has no value yet',
       previewTitle: 'What they will actually receive',
       previewNote: 'previewed with the first recipient',
       previewToggle: 'Preview',
@@ -727,7 +731,7 @@ window.__ModuleLoader__.load({
           if (eq > 0) {
             const key = part.slice(0, eq).trim()
             const value = part.slice(eq + 1).trim()
-            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) { errors.push(`第 ${index + 1} 行变量名不合法：${key}`); continue }
+            if (!/^[\p{L}\p{N}_][\p{L}\p{N}_-]{0,31}$/u.test(key)) { errors.push(`第 ${index + 1} 行变量名不合法：${key}`); continue }
             entry.variables[key] = value
           } else if (!entry.name) entry.name = part
           else errors.push(`第 ${index + 1} 行有多余内容：${part}`)
@@ -1205,20 +1209,33 @@ window.__ModuleLoader__.load({
     const MAX_ATTACHMENTS_UI = 5
     const MAX_FILE_MB = 10
 
+    // The panel inserts the Chinese slots so the body reads like a sentence;
+    // `{{name}}` and `{{email}}` keep working, including in templates written
+    // by hand. A recipient's own variable with the exact name still wins.
+    const VAR_ALIASES = {
+      '收件人名字': 'name', '名字': 'name', '姓名': 'name',
+      '收件人邮箱': 'email', '邮箱': 'email', '邮件地址': 'email',
+    }
+    const VAR_LABELS = { name: 'varName', email: 'varEmail' }
+    const SLOT_RE = /\{\{\s*([^{}\r\n]+?)\s*\}\}/g
+
+    const slotBase = (key, values) => (values && Object.hasOwn(values, key) ? key : (VAR_ALIASES[key] ?? key))
+
     /** Replace {{var}} with supplied values; report anything the recipient lacks. */
     function renderTemplate(template, values) {
       const missing = new Set()
-      const text = String(template ?? '').replace(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g, (_, key) => {
+      const text = String(template ?? '').replace(SLOT_RE, (_, raw) => {
+        const key = slotBase(raw, values)
         if (Object.hasOwn(values, key) && values[key] !== undefined && values[key] !== '') return String(values[key])
-        missing.add(key)
-        return `〔缺少 ${key}〕`
+        missing.add(raw)
+        return `〔缺少 ${raw}〕`
       })
       return { text, missing: [...missing] }
     }
 
     function templateVariables(template) {
       const out = new Set()
-      for (const m of String(template ?? '').matchAll(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g)) out.add(m[1])
+      for (const m of String(template ?? '').matchAll(SLOT_RE)) out.add(m[1])
       return out
     }
 
@@ -1302,10 +1319,11 @@ window.__ModuleLoader__.load({
         const bad = new Map()
         for (const r of recipients) {
           const values = { ...r.variables, name: r.name ?? '', email: r.email }
-          for (const key of usedVariables) {
+          for (const token of usedVariables) {
+            const key = slotBase(token)
             if (!Object.hasOwn(values, key) || values[key] === '') {
-              if (!bad.has(key)) bad.set(key, [])
-              bad.get(key).push(r.email)
+              if (!bad.has(token)) bad.set(token, [])
+              bad.get(token).push(r.email)
             }
           }
         }
@@ -1326,7 +1344,9 @@ window.__ModuleLoader__.load({
       const insertCustom = () => {
         const name = window.prompt(t('customVarPrompt'))
         if (!name) return
-        const clean = String(name).trim().replace(/[^A-Za-z0-9_]/g, '')
+        // Braces and line breaks would end the slot early; everything else,
+        // Chinese included, is a usable variable name.
+        const clean = String(name).trim().replace(/[{}\r\n\t]/g, '').slice(0, 24)
         if (clean) insertToken(`{{${clean}}}`)
       }
 
@@ -1455,8 +1475,8 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dm-editor' },
           h('div', { className: 'dm-editor-bar' },
             h('span', { className: 'dm-muted' }, t('insertVar')),
-            h('button', { type: 'button', className: 'dm-tool', onClick: () => insertToken('{{name}}') }, t('varName')),
-            h('button', { type: 'button', className: 'dm-tool', onClick: () => insertToken('{{email}}') }, t('varEmail')),
+            h('button', { type: 'button', className: 'dm-tool', onClick: () => insertToken('{{收件人名字}}') }, t('varName')),
+            h('button', { type: 'button', className: 'dm-tool', onClick: () => insertToken('{{收件人邮箱}}') }, t('varEmail')),
             h('button', { type: 'button', className: 'dm-tool', onClick: insertCustom }, t('varCustom')),
             h('span', { className: 'dm-bar-spacer' }),
             h('label', { className: 'dm-tool dm-tool-file' },
@@ -1467,6 +1487,20 @@ window.__ModuleLoader__.load({
             ref: bodyRef, className: 'dm-editor-body', value: form.body,
             placeholder: t('bodyPlaceholder'), onChange: e => set({ body: e.target.value }),
           })),
+        usedVariables.size
+          ? h('div', { className: 'dm-vars-used' },
+            h('span', null, t('varsUsed')),
+            [...usedVariables].map((token) => {
+              const base = slotBase(token)
+              const label = VAR_LABELS[base] ? t(VAR_LABELS[base]) : token
+              const vars = first?.variables ?? {}
+              const sample = Object.hasOwn(vars, base) ? String(vars[base] ?? '')
+                : base === 'name' ? String(first?.name ?? '')
+                : base === 'email' ? String(first?.email ?? '')
+                : ''
+              return h('span', { className: 'dm-var-chip', key: token }, `${label} → ${sample || t('varNoSample')}`)
+            }))
+          : null,
         form.attachments.length
           ? h('div', { className: 'dm-chips dm-chips-attach' }, form.attachments.map(a =>
             h('span', { className: 'dm-chip dm-chip-file', key: a.id },
@@ -2468,6 +2502,8 @@ window.__ModuleLoader__.load({
 .dm-var-label{font-size:12px;color:var(--dsw-alias-label-caption);margin-right:2px}
 .dm-var{font:inherit;font-size:12px;padding:3px 10px;border-radius:999px;cursor:pointer;border:1px dashed var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary)}
 .dm-var:hover{border-style:solid;color:var(--dsw-alias-label-primary)}
+.dm-page .dm-vars-used{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 2px 0;font-size:12px;color:var(--dsw-alias-label-caption)}
+.dm-page .dm-vars-used .dm-var-chip{border:1px dashed var(--dsw-alias-border-l2);border-radius:999px;padding:2px 9px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
 .dm-preview{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-2);padding:12px 14px;margin-top:6px}
 .dm-preview-head{font-size:12.5px;font-weight:600;margin-bottom:8px}
 .dm-preview-row{display:flex;gap:8px;align-items:baseline;font-size:13px;margin-bottom:6px}

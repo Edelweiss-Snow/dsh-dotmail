@@ -584,3 +584,39 @@ test('blocking nothing is refused rather than silently doing nothing', async () 
     (error) => error.code === 'INVALID_INPUT',
   )
 })
+
+test('Chinese slots read like a sentence and Chinese custom variables work per recipient', async () => {
+  const m = makeEngine()
+  const c = await m.engine.createCampaign({
+    accountId: 'test', name: '中文占位',
+    subject: '给{{收件人名字}}的座位',
+    body: '你好 {{收件人名字}}：\n\n{{餐厅}} 周五晚七点，可以吗？\n邮箱确认：{{收件人邮箱}}',
+  })
+  await m.engine.addRecipients({
+    campaignId: c.id,
+    recipients: [{ email: 'alice@example.test', name: '王小明', variables: { '餐厅': '青禾小馆' } }],
+  })
+  const preview = await m.engine.previewCampaign({ campaignId: c.id })
+  assert.equal(preview.preview[0].subject, '给王小明的座位')
+  assert.match(preview.preview[0].body, /你好 王小明：/)
+  assert.match(preview.preview[0].body, /青禾小馆 周五晚七点/)
+  assert.match(preview.preview[0].body, /alice@example\.test/, 'the email slot is filled too')
+
+  // Templates written earlier use the English slots; they must keep working.
+  const legacy = await m.engine.createCampaign({
+    accountId: 'test', name: 'english',
+    subject: 'Hi {{name}}', body: 'Hello {{name}}, write to {{email}}.',
+  })
+  await m.engine.addRecipients({ campaignId: legacy.id, recipients: [{ email: 'bob@example.test', name: 'Bob' }] })
+  const legacyPreview = await m.engine.previewCampaign({ campaignId: legacy.id })
+  assert.equal(legacyPreview.preview[0].subject, 'Hi Bob')
+  assert.match(legacyPreview.preview[0].body, /^Hello Bob, write to bob@example\.test\./)
+
+  // An alias with nothing to fill is still a missing variable, never a blank
+  // greeting that leaves as "你好 ：".
+  const unnamed = await m.engine.createCampaign({ accountId: 'test', name: 'missing', subject: 'Hi', body: 'Hello {{收件人名字}}.' })
+  await assert.rejects(
+    () => m.engine.addRecipients({ campaignId: unnamed.id, recipients: [{ email: 'carol@example.test' }] }),
+    error => error.code === 'MISSING_VARIABLE',
+  )
+})
