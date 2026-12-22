@@ -374,6 +374,76 @@ test('a reply that only says "stop" is recorded for a human, not turned into a s
   assert.equal(m.engine.listSuppressed()[0].email, 'alice@example.test')
 })
 
+test('a stop request freezes queued letters at once; releasing or blocking stays a human decision', async () => {
+  const m = makeEngine()
+  const c = await campaignWithRecipients(m.engine, [
+    { email: 'alice@example.test', name: 'Alice', variables: { venue: 'Moss' } },
+    { email: 'bob@example.test', name: 'Bob', variables: { venue: 'Moss' } },
+  ], { minSpacingMs: 0 })
+  await m.engine.syncInbox({ accountId: 'test' })
+  // Alice's first letter goes out so her reply has a thread to match.
+  await approveNext(m.engine, c.id)
+  await m.engine.run({ campaignId: c.id })
+  const alice = m.store.state.campaigns[c.id].messages[0]
+  assert.equal(alice.status, 'sent')
+  assert.equal(m.smtp.sent.length, 1)
+
+  // A second letter for Alice is already approved and waiting to leave.
+  const second = await m.engine.createCampaign({
+    accountId: 'test', name: 'Second note', subject: 'Hi {{name}}', body: 'One more note for {{name}}.',
+    policy: { minSpacingMs: 0 },
+  })
+  await m.engine.addRecipients({ campaignId: second.id, recipients: [{ email: 'alice@example.test', name: 'Alice' }] })
+  await approveNext(m.engine, second.id)
+  assert.equal(m.store.state.campaigns[second.id].messages[0].status, 'approved')
+
+  m.inbox.messages.push(incoming({ uid: 21, inReplyTo: alice.sentMessageId, text: 'please stop' }))
+  const s = await m.engine.syncInbox({ accountId: 'test' })
+  assert.deepEqual(s.unsubscribed, ['alice@example.test'])
+  const held = m.store.state.campaigns[second.id].messages[0]
+  assert.equal(held.status, 'held', 'the approved letter stops the moment "stop" arrives')
+  assert.equal(held.heldFrom, 'approved', 'what to restore is remembered')
+  assert.equal(held.heldReason, 'unsubscribe')
+
+  // Frozen means frozen: a run sends nothing to her, and the address is not blocked.
+  const run = await m.engine.run({ campaignId: second.id })
+  assert.equal(run.sent.length, 0)
+  assert.equal(m.smtp.sent.length, 1, 'nothing new left the mailbox')
+  assert.equal(m.engine.listSuppressed().length, 0, 'nobody is blocked automatically')
+  const request = m.engine.listUnsubscribeRequests()[0]
+  assert.equal(request.email, 'alice@example.test')
+  assert.equal(request.held, 1, 'the panel can say how many letters are waiting')
+  assert.equal((await m.engine.getCampaign({ campaignId: second.id })).status, 'held', 'the campaign reports paused letters, not a send in flight')
+
+  // "Not blocked, just noted" leaves the letter held; it cannot send itself later.
+  await m.engine.dismissUnsubscribe({ accountId: 'test', email: 'alice@example.test' })
+  assert.equal(m.store.state.campaigns[second.id].messages[0].status, 'held')
+  assert.equal(m.engine.listUnsubscribeRequests().length, 0)
+  assert.equal((await m.engine.run({ campaignId: second.id })).sent.length, 0)
+
+  // Releasing is an explicit act and restores the letter to approved.
+  const released = await m.engine.releaseHeld({ accountId: 'test', email: 'alice@example.test' })
+  assert.equal(released.released, 1)
+  assert.equal(m.store.state.campaigns[second.id].messages[0].status, 'approved')
+  assert.equal((await m.engine.run({ campaignId: second.id })).sent.length, 1)
+
+  // A fresh stop plus a block cancels the held letter instead of leaving it paused.
+  const third = await m.engine.createCampaign({
+    accountId: 'test', name: 'Third note', subject: 'Hi {{name}}', body: 'Another note for {{name}}.',
+    policy: { minSpacingMs: 0 },
+  })
+  await m.engine.addRecipients({ campaignId: third.id, recipients: [{ email: 'alice@example.test', name: 'Alice' }] })
+  await approveNext(m.engine, third.id)
+  m.inbox.messages.push(incoming({ uid: 22, inReplyTo: alice.sentMessageId, text: 'unsubscribe', messageId: '<stop-2@example.test>' }))
+  await m.engine.syncInbox({ accountId: 'test' })
+  assert.equal(m.store.state.campaigns[third.id].messages[0].status, 'held')
+  const blocked = await m.engine.suppress({ accountId: 'test', email: 'alice@example.test', reason: 'unsubscribe' })
+  assert.equal(blocked.cancelledPending, 1, 'blocking settles the held letter instead of leaving it paused')
+  assert.equal(m.store.state.campaigns[third.id].messages[0].status, 'cancelled')
+  assert.equal(m.store.state.campaigns[third.id].messages[0].cancelReason, 'suppressed')
+  assert.equal(m.engine.listUnsubscribeRequests().length, 0)
+})
+
 test('a "stop" request can also be dismissed, leaving the address untouched', async () => {
   const m = makeEngine()
   const c = await campaignWithRecipients(m.engine, [{ email: 'alice@example.test', name: 'Alice', variables: { venue: 'Moss' } }], { minSpacingMs: 0 })

@@ -155,9 +155,11 @@ test('panel account save stores a password only via the engine boundary and refu
 
 test('the panel can list pending opt-out requests and dismiss one, but never blocks without a decision', async () => {
   const dismissed = []
+  const released = []
   const engine = fakeEngine({
-    listUnsubscribeRequests: () => ([{ accountId: 'work', email: 'a@example.test', at: '2026-12-21T00:00:00.000Z', subject: 'Re: 周五', quiet: false }]),
-    dismissUnsubscribe: async input => { dismissed.push(input); return { dismissed: true } },
+    listUnsubscribeRequests: () => ([{ accountId: 'work', email: 'a@example.test', at: '2026-12-21T00:00:00.000Z', subject: 'Re: 周五', quiet: false, held: 2 }]),
+    dismissUnsubscribe: async input => { dismissed.push(input); return { dismissed: true, held: 2 } },
+    releaseHeld: async input => { released.push(input); return { released: 2 } },
   })
   const handler = createDotmailHttpHandler({ engine })
   const state = fakeRes()
@@ -165,6 +167,7 @@ test('the panel can list pending opt-out requests and dismiss one, but never blo
   const parsed = JSON.parse(state.body)
   assert.deepEqual(parsed.data.unsubscribeRequests.map(r => r.email), ['a@example.test'])
   assert.equal(parsed.data.unsubscribeRequests[0].quiet, false)
+  assert.equal(parsed.data.unsubscribeRequests[0].held, 2, 'the panel can say how many letters are paused')
 
   const ok = fakeRes()
   await handler(fakeReq({ method: 'POST', url: '/api/dotmail/unsubscribe/dismiss', headers: { 'content-type': 'application/json' }, body: { accountId: 'work', email: 'a@example.test' } }), ok)
@@ -175,6 +178,20 @@ test('the panel can list pending opt-out requests and dismiss one, but never blo
   const bad = fakeRes()
   await handler(fakeReq({ method: 'POST', url: '/api/dotmail/unsubscribe/dismiss', headers: { 'content-type': 'application/json' }, body: { email: 'a@example.test' } }), bad)
   assert.equal(bad.statusCode, 400, 'a missing account is refused, not guessed')
+
+  // Releasing paused letters is its own click, and it names the address.
+  const release = await call(handler, {
+    method: 'POST', url: '/api/dotmail/unsubscribe/release', headers: { 'content-type': 'application/json' },
+    body: { accountId: 'work', email: 'a@example.test' },
+  })
+  assert.equal(release.status, 200, release.json?.error?.message)
+  assert.equal(release.json.data.released, 2)
+  assert.deepEqual(released, [{ accountId: 'work', email: 'a@example.test' }])
+  const releaseBad = await call(handler, {
+    method: 'POST', url: '/api/dotmail/unsubscribe/release', headers: { 'content-type': 'application/json' },
+    body: { accountId: 'work' },
+  })
+  assert.equal(releaseBad.status, 400, 'an address is required, never guessed')
 })
 
 test('same-origin check rejects purpose-built CSRF shapes', () => {

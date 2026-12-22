@@ -320,6 +320,44 @@ export class DotmailEngine {
     return Boolean(this.#state.suppressed[accountId]?.[email])
   }
 
+  /** Somebody wrote "stop"/"退订" and the owner has not decided yet. */
+  #hasUnsubscribeRequest(accountId, email) {
+    return Boolean(this.#state.unsubscribeRequests?.[accountId]?.[email])
+  }
+
+  /**
+   * Stop every letter already queued for one address, without deciding whether
+   * to block it. Someone who wrote "stop" must not receive the letters that
+   * were approved before their request arrived; whether the address is blocked
+   * for good stays a human decision. `heldFrom` remembers what to restore.
+   */
+  #holdForUnsubscribe(accountId, email) {
+    let held = 0
+    for (const campaign of Object.values(this.#state.campaigns)) {
+      if (campaign.accountId !== accountId) continue
+      for (const m of campaign.messages) {
+        if (m.email !== email || m.status === 'held') continue
+        if (!['draft', 'approved', 'retryable'].includes(m.status)) continue
+        m.heldFrom = m.status
+        m.status = 'held'
+        m.heldReason = 'unsubscribe'
+        m.heldAt = new Date(this.clock()).toISOString()
+        held += 1
+      }
+    }
+    return held
+  }
+
+  /** Letters sitting still because their recipients asked to be left alone. */
+  #heldCount(accountId, email) {
+    let count = 0
+    for (const campaign of Object.values(this.#state.campaigns)) {
+      if (campaign.accountId !== accountId) continue
+      for (const m of campaign.messages) if (m.email === email && m.status === 'held') count += 1
+    }
+    return count
+  }
+
   /** One flat log so the panel can show a single "Recent emails" list. */
   #logMail(entry) {
     this.#state.mailLog ??= []
@@ -424,6 +462,9 @@ export class DotmailEngine {
   #status(campaign) {
     if (campaign.cancelled) return 'cancelled'
     if (campaign.messages.some(m => m.status === 'draft')) return 'needs_approval'
+    // A held letter is not waiting for the clock; it waits for a person to
+    // answer the unsubscribe question, so it gets its own state.
+    if (campaign.messages.some(m => m.status === 'held')) return 'held'
     if (campaign.messages.some(m => ['approved', 'sending', 'retryable'].includes(m.status))) return 'active'
     if (campaign.messages.length === 0) return 'empty'
     if (campaign.messages.some(m => m.status === 'sent')) return 'completed'
@@ -878,7 +919,7 @@ export class DotmailEngine {
       const campaign = this.#campaign(campaignId)
       campaign.cancelled = true
       for (const m of campaign.messages) {
-        if (['draft', 'approved', 'retryable'].includes(m.status)) { m.status = 'cancelled'; m.cancelReason = 'campaign_cancelled' }
+        if (['draft', 'approved', 'retryable', 'held'].includes(m.status)) { m.status = 'cancelled'; m.cancelReason = 'campaign_cancelled' }
       }
       campaign.updatedAt = new Date(this.clock()).toISOString()
       this.#audit('campaign_cancelled', { campaignId })
@@ -948,7 +989,7 @@ export class DotmailEngine {
       for (const campaign of Object.values(this.#state.campaigns)) {
         if (campaign.accountId !== accountId) continue
         for (const m of campaign.messages) {
-          if (m.email === normalized && ['draft', 'approved', 'retryable'].includes(m.status)) {
+          if (m.email === normalized && ['draft', 'approved', 'retryable', 'held'].includes(m.status)) {
             m.status = 'cancelled'; m.cancelReason = 'suppressed'; cancelled++
           }
         }
@@ -1315,13 +1356,14 @@ export class DotmailEngine {
           const receivedAtIso = new Date(now).toISOString()
           const rawText = typeof m.text === 'string' ? m.text : ''
           if (isUnsubscribe(rawText)) {
-            // A one-word "stop" is recorded and shown, never acted on. Blocking
-            // is permanent and silent: if the word was a typo, or meant "stop
+            // A one-word "stop" is recorded for a human, never turned into a
+            // silent permanent block: if the word was a typo, or meant "stop
             // chasing me" rather than "never write to me again", nobody would
-            // find out. So the address is queued for a human decision; until
-            // then the pending letters keep their status and nothing is
-            // cancelled. The owner confirms with blockSender, which is the same
-            // path as blocking someone by hand.
+            // find out. But the letters already queued for this address stop
+            // now - sending them after "stop" is exactly what was asked not to
+            // happen. Whether the address is blocked for good stays the
+            // owner's click, and releaseHeld() can undo the pause.
+            const held = this.#holdForUnsubscribe(campaign.accountId, senderEmail)
             this.#state.unsubscribeRequests ??= {}
             this.#state.unsubscribeRequests[campaign.accountId] ??= {}
             const already = this.#state.unsubscribeRequests[campaign.accountId][senderEmail]
@@ -1329,7 +1371,7 @@ export class DotmailEngine {
               at: already?.at ?? receivedAtIso, lastAt: receivedAtIso,
               campaignId: target.campaignId, subject: oneLine(m.subject ?? '').slice(0, 200),
             }
-            this.#audit('unsubscribe_requested', { campaignId: target.campaignId, recipient: senderEmail })
+            this.#audit('unsubscribe_requested', { campaignId: target.campaignId, recipient: senderEmail, held })
             // Still not a reply job. Keep matched/replies aligned so callers
             // inspecting matched can rely on a new stored reply.
             out.unsubscribed.push(senderEmail)
@@ -1997,6 +2039,15 @@ export class DotmailEngine {
         out.autoSkipped.push({ id: task.id, reason: 'suppressed' })
         continue
       }
+      if (this.#hasUnsubscribeRequest(account.id, task.from)) {
+        // A rule may cover this sender, but they asked to be left alone and
+        // the owner has not answered the question yet: answering by itself is
+        // the one thing they asked not to happen. The letter stays as a task
+        // so a person can still write back by hand.
+        task.waitingReason = 'unsubscribe_pending'
+        out.autoSkipped.push({ id: task.id, reason: 'unsubscribe_pending' })
+        continue
+      }
       const plan = await this.#autoReplyPlan(task, account)
       // Remember why nothing left on its own: a letter that just sits there
       // with no explanation is the most common "is this thing working?".
@@ -2298,8 +2349,9 @@ export class DotmailEngine {
 
   /**
    * Addresses that wrote a one-word "stop"/"退订" and are waiting for the owner
-   * to decide. They are NOT blocked yet: the letters already queued for them
-   * are untouched, and only `blockSender` turns one into a real block.
+   * to decide. They are NOT blocked yet: only `blockSender` turns one into a
+   * real block. Their queued letters are already held (status `held`) and
+   * none of them will leave while the question is open.
    */
   listUnsubscribeRequests({ accountId } = {}) {
     const ids = accountId ? [accountId] : this.listAccounts()
@@ -2309,6 +2361,7 @@ export class DotmailEngine {
         rows.push({
           accountId: id, email, at: meta.at ?? null, lastAt: meta.lastAt ?? meta.at ?? null,
           subject: meta.subject ?? '', quiet: Boolean(this.#state.suppressed?.[id]?.[email]),
+          held: this.#heldCount(id, email),
         })
       }
     }
@@ -2324,9 +2377,41 @@ export class DotmailEngine {
       if (!box?.[normalized]) return { dismissed: false, accountId, email: normalized }
       delete box[normalized]
       if (Object.keys(box).length === 0) delete this.#state.unsubscribeRequests[accountId]
-      this.#audit('unsubscribe_dismissed', { accountId, email: normalized })
+      // Dismissing means "this address is not blocked"; it does not mean "send
+      // the held letters after all". Releasing them is a separate, explicit
+      // action, so nobody's queued mail moves because a question was closed.
+      const held = this.#heldCount(accountId, normalized)
+      this.#audit('unsubscribe_dismissed', { accountId, email: normalized, held })
       this.#commit()
-      return { dismissed: true, accountId, email: normalized }
+      return { dismissed: true, accountId, email: normalized, held }
+    })
+  }
+
+  /**
+   * Put the letters paused by an unsubscribe request back where they were:
+   * `approved` stays approved, a draft stays a draft. This is the only way
+   * those letters move again, and only a person can call it from the panel.
+   */
+  async releaseHeld({ accountId, email } = {}) {
+    return this.#serial(async () => {
+      if (typeof accountId !== 'string' || !accountId) fail('INVALID_INPUT', 'accountId is required')
+      const normalized = normalizeEmail(email)
+      let released = 0
+      for (const campaign of Object.values(this.#state.campaigns)) {
+        if (campaign.accountId !== accountId) continue
+        for (const m of campaign.messages) {
+          if (m.email !== normalized || m.status !== 'held') continue
+          m.status = ['draft', 'approved', 'retryable'].includes(m.heldFrom) ? m.heldFrom : 'draft'
+          delete m.heldFrom
+          delete m.heldReason
+          delete m.heldAt
+          released += 1
+        }
+      }
+      if (released === 0) return { released: 0, accountId, email: normalized }
+      this.#audit('unsubscribe_released', { accountId, email: normalized, released })
+      this.#commit()
+      return { released, accountId, email: normalized }
     })
   }
 

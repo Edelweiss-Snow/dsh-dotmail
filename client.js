@@ -262,6 +262,30 @@ window.__ModuleLoader__.load({
       whyDailyLimit: '今天的自动回信数量到上限了',
       whySendFailed: '发信时服务器没有接受',
       whySuppressed: '这个地址已退订或被阻止',
+      whyUnsubPending: '对方写信说退订，还没拉黑；这一封等你处理',
+      heldMail: '已暂停（对方退订）',
+      unsubHeld: '{n} 封待发信已暂停',
+      unsubRelease: '恢复这 {n} 封',
+      unsubReleased: '已恢复 {n} 封，回到原来的状态',
+      reviewRuleHint: '「只回我授权过的」靠下面的处理原则放行：命中的信自动回，没命中的等你确认。一条原则都没有时，助手一封都不会自己回。旧版本里选的「全部自动回」升级后也停在这一档，不会替你把没授权的信发出去。',
+      rulesTemplateHint: '不会写就点一个最接近的模板：条件和原则会填进下面，改成你自己的说法再保存。',
+      rulesIdle: '现在是「全部等我确认」，下面的原则暂时用不上；切到「只回我授权过的」才会生效。',
+      ruleFromHelp: '留空表示任何发件人；只想对某个客户生效就填它的地址。',
+      ruleSubjectHelp: '主题里包含这个词就算命中，不分大小写。',
+      ruleBodyHelp: '正文里包含这个词就算命中，不分大小写。',
+      ruleInstructionPh: '例如：先复述对方问的是什么、要多少数量，说明价格由我确认后答复；不要自己报价，不要许诺时间。',
+      ruleEveryone: '任何人',
+      ruleFromShort: '发件人',
+      ruleSubjectShort: '主题含',
+      ruleBodyShort: '正文含',
+      ruleDelete: '删除',
+      ruleRemoveConfirm: '删除这条原则？删掉后这类信不再自动回。',
+      tplQuote: '问报价',
+      tplQuoteBody: '先复述对方问的是什么、要多少数量，说明具体价格和交期由我确认后单独答复；不要自己报价，不要承诺折扣或时间。',
+      tplProgress: '催进度',
+      tplProgressBody: '先说明我已经收到并转达，今天内会给具体答复；不要承诺完成时间，不要编造进度。',
+      tplPartner: '合作邀请',
+      tplPartnerBody: '先感谢对方并说明会转达，不表达合作意向，不索取也不提供账号、报价或个人资料。',
       readAttachment: '读取内容',
       readAttachmentHelp: '从邮箱取回这个附件并抽出文字。文件不会被保存。',
       attachmentEmpty: '没有可读的文字',
@@ -492,6 +516,30 @@ window.__ModuleLoader__.load({
       whyDailyLimit: 'The daily automatic-reply limit is reached',
       whySendFailed: 'The mail server did not accept it',
       whySuppressed: 'This address opted out or is blocked',
+      whyUnsubPending: 'They asked to be left alone and the question is open; this one waits for you',
+      heldMail: 'Held (asked to opt out)',
+      unsubHeld: '{n} queued letter(s) held',
+      unsubRelease: 'Release these {n}',
+      unsubReleased: 'Released {n}, back to their previous state',
+      reviewRuleHint: '"Only what I authorised" sends only what a principle below covers; everything else waits for you. With no principle at all the assistant answers nothing by itself. The old "answer everything" setting lands here too; it will not mail anyone unattended.',
+      rulesTemplateHint: 'Not sure what to write? Tap the closest template: it fills the conditions and the principle below. Edit them into your own words, then save.',
+      rulesIdle: 'The mode is "everything waits for me", so these principles are idle until you switch to "only what I authorised".',
+      ruleFromHelp: 'Blank means any sender; fill an address to limit it to one client.',
+      ruleSubjectHelp: 'A literal, case-insensitive substring of the subject.',
+      ruleBodyHelp: 'Same, matched against the body.',
+      ruleInstructionPh: 'e.g. restate what they asked and how many; say the price is confirmed by me separately; never quote, never promise a date.',
+      ruleEveryone: 'anyone',
+      ruleFromShort: 'from',
+      ruleSubjectShort: 'subject has',
+      ruleBodyShort: 'body has',
+      ruleDelete: 'Delete',
+      ruleRemoveConfirm: 'Delete this principle? This kind of mail will stop answering itself.',
+      tplQuote: 'Asking for a quote',
+      tplQuoteBody: 'Restate what they asked for and how many, say the exact price and lead time are confirmed by me separately; never quote, never promise a discount or a date.',
+      tplProgress: 'Chasing progress',
+      tplProgressBody: 'Say it has been received and passed on, and a concrete answer comes today; never promise a completion time or invent progress.',
+      tplPartner: 'Partnership invitation',
+      tplPartnerBody: 'Thank them and say it will be passed on; express no interest, request and disclose no accounts, prices or personal data.',
       readAttachment: 'read',
       readAttachmentHelp: 'Fetch this attachment from the mailbox and extract its text. The file is not stored.',
       attachmentEmpty: 'Nothing readable found',
@@ -593,6 +641,7 @@ window.__ModuleLoader__.load({
         blockSender: body => request('blocked/add', body),
         unblockSender: body => request('blocked/remove', body),
         dismissUnsubscribe: body => request('unsubscribe/dismiss', body),
+        releaseHeld: body => request('unsubscribe/release', body),
         saveRule: body => request('rules/save', body),
         deleteRule: body => request('rules/delete', body),
         proposeReply: body => request('replies/propose', body),
@@ -601,7 +650,7 @@ window.__ModuleLoader__.load({
 
     // ---------- small view helpers ----------
     const STATUS_TONE = {
-      draft: 'warn', approved: 'info', sent: 'good', failed: 'bad', uncertain: 'bad',
+      draft: 'warn', approved: 'info', sent: 'good', failed: 'bad', uncertain: 'bad', held: 'warn',
       cancelled: 'muted', retryable: 'warn', sending: 'info', new: 'info', drafted: 'muted',
     }
     function Badge({ children, tone }) {
@@ -641,12 +690,14 @@ window.__ModuleLoader__.load({
       draft_only: t('whyDraftOnly'),
       auto_daily_limit: t('whyDailyLimit'),
       send_failed: t('whySendFailed'),
+      unsubscribe_pending: t('whyUnsubPending'),
       suppressed: t('whySuppressed'),
     })[reason] ?? null
 
     const statusText = (t, status) => ({
       draft: t('pending'), approved: t('approved'), sent: t('sent'), failed: t('failed'),
       uncertain: t('uncertain'), cancelled: t('cancel'), retryable: t('pending'), sending: t('approved'),
+      held: t('heldMail'),
       new: t('newReplies'), drafted: t('replyDrafted'),
       needs_approval: t('statusNeedsApproval'), active: t('statusActive'),
       completed: t('statusCompleted'), closed: t('statusClosed'), empty: t('statusEmpty'),
@@ -1486,6 +1537,16 @@ window.__ModuleLoader__.load({
         try { await api.dismissUnsubscribe({ accountId: row.accountId, email: row.email }); onChanged?.() }
         catch (e) { setError?.(e.message) } finally { setBusy('') }
       }
+      // "Not blocked" does not mean "send them the queued letters after all":
+      // that is this separate, explicit click.
+      const release = async row => {
+        setBusy(row.email)
+        try {
+          const result = await api.releaseHeld({ accountId: row.accountId, email: row.email })
+          setNotice(t('unsubReleased').replace('{n}', result?.released ?? 0))
+          onChanged?.()
+        } catch (e) { setError?.(e.message) } finally { setBusy('') }
+      }
       return h(Card, { title: t('blockedTitle') },
         h('p', { className: 'dm-help' }, t('blockedHelp')),
         requests.length === 0
@@ -1493,10 +1554,15 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'dm-list' }, requests.map(row => h('div', { className: 'dm-list-row', key: `req:${row.accountId}:${row.email}` },
             h('div', { className: 'dm-list-main' },
               h('strong', null, row.email),
-              h('span', { className: 'dm-muted' }, t('unsubAsked'))),
+              h('span', { className: 'dm-muted' }, row.held > 0
+                ? `${t('unsubAsked')} · ${t('unsubHeld').replace('{n}', row.held)}`
+                : t('unsubAsked'))),
             h('div', { className: 'dm-badges' },
               h(Button, { kind: 'primary', disabled: busy === row.email, onClick: () => confirm(row) }, t('unsubBlock')),
-              h(Button, { kind: 'ghost', disabled: busy === row.email, onClick: () => dismiss(row) }, t('unsubKeep')))))),
+              h(Button, { kind: 'ghost', disabled: busy === row.email, onClick: () => dismiss(row) }, t('unsubKeep')),
+              row.held > 0
+                ? h(Button, { kind: 'ghost', disabled: busy === row.email, onClick: () => release(row) }, t('unsubRelease').replace('{n}', row.held))
+                : null)))),
         rows.length === 0
           ? h('div', { className: 'dm-empty' }, t('blockedEmpty'))
           : h('div', { className: 'dm-list' }, rows.map(row => h('div', { className: 'dm-list-row', key: `${row.accountId}:${row.email}` },
@@ -1759,6 +1825,85 @@ window.__ModuleLoader__.load({
                   : null))))
     }
 
+
+    /**
+     * The principles that authorise an automatic reply. The form is the point:
+     * an empty textarea saying "write your instruction" is where people stop,
+     * so every field carries an example and a template fills the whole form in
+     * one tap. Nothing here decides whether the assistant answers at all -
+     * that is the two-mode card next to it.
+     */
+    function RulesCard({ api, t, state, accountId, replyMode, onChanged, setError }) {
+      const rules = (state?.rules ?? []).filter(r => !r.accountId || r.accountId === accountId)
+      const empty = { from: '', subjectContains: '', bodyContains: '', instruction: '' }
+      const [form, setForm] = useState(empty)
+      const [busy, setBusy] = useState('')
+      const [notice, setNotice] = useState('')
+      const set = patch => setForm(prev => ({ ...prev, ...patch }))
+
+      // Conditions must at least mean something, so each template carries the
+      // keyword it demonstrates; both keyword and principle stay editable.
+      const TEMPLATES = [
+        { key: 'quote', label: t('tplQuote'), subjectContains: '报价', instruction: t('tplQuoteBody') },
+        { key: 'progress', label: t('tplProgress'), subjectContains: '进度', instruction: t('tplProgressBody') },
+        { key: 'partner', label: t('tplPartner'), subjectContains: '合作', instruction: t('tplPartnerBody') },
+      ]
+
+      const describe = rule => {
+        const parts = []
+        if (rule.from) parts.push(`${t('ruleFromShort')} ${rule.from}`)
+        if (rule.subjectContains) parts.push(`${t('ruleSubjectShort')}「${rule.subjectContains}」`)
+        if (rule.bodyContains) parts.push(`${t('ruleBodyShort')}「${rule.bodyContains}」`)
+        return parts.join(' · ') || t('ruleEveryone')
+      }
+
+      const save = async () => {
+        setBusy('save'); setError?.(''); setNotice('')
+        try {
+          await api.saveRule({ ...form, accountId })
+          setNotice(t('ruleSaved'))
+          setForm(empty)
+          onChanged?.()
+        } catch (e) { setError?.(e.message) } finally { setBusy('') }
+      }
+      const remove = async rule => {
+        if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(t('ruleRemoveConfirm'))) return
+        setBusy(rule.id)
+        try { await api.deleteRule({ ruleId: rule.id }); onChanged?.() }
+        catch (e) { setError?.(e.message) } finally { setBusy('') }
+      }
+
+      return h(Card, { title: t('rulesTitle') },
+        h('p', { className: 'dm-help' }, t('rulesHelp')),
+        replyMode === 'manual' ? h('p', { className: 'dm-help' }, t('rulesIdle')) : null,
+        rules.length === 0
+          ? h('div', { className: 'dm-empty' }, t('noRules'))
+          : h('div', { className: 'dm-rules' }, rules.map(rule => h('div', { className: 'dm-rule', key: rule.id },
+            h('div', { className: 'dm-rule-main' },
+              h('strong', null, describe(rule)),
+              h('div', { className: 'dm-rule-body' }, rule.replyBody)),
+            h(Button, { kind: 'ghost', disabled: busy === rule.id, onClick: () => remove(rule) }, t('ruleDelete'))))),
+        h('div', { className: 'dm-rule-form' },
+          h('p', { className: 'dm-help' }, t('rulesTemplateHint')),
+          h('div', { className: 'dm-chips' }, TEMPLATES.map(tpl => h('button', {
+            type: 'button', key: tpl.key, className: 'dm-var',
+            onClick: () => set({ subjectContains: tpl.subjectContains, instruction: tpl.instruction }),
+          }, tpl.label))),
+          h('div', { className: 'dm-grid2' },
+            h(Field, { label: t('ruleFrom'), help: t('ruleFromHelp') },
+              h('input', { value: form.from, placeholder: 'partner@company.com', onChange: e => set({ from: e.target.value }) })),
+            h(Field, { label: t('ruleSubject'), help: t('ruleSubjectHelp') },
+              h('input', { value: form.subjectContains, placeholder: '报价', onChange: e => set({ subjectContains: e.target.value }) }))),
+          h(Field, { label: t('ruleBody'), help: t('ruleBodyHelp') },
+            h('input', { value: form.bodyContains, placeholder: '合作', onChange: e => set({ bodyContains: e.target.value }) })),
+          h(Field, { label: t('ruleReply'), help: t('ruleReplyHelp') },
+            h('textarea', { rows: 3, value: form.instruction, placeholder: t('ruleInstructionPh'), onChange: e => set({ instruction: e.target.value }) })),
+          h('div', { className: 'dm-row' },
+            h(Button, { kind: 'primary', disabled: busy === 'save' || !form.instruction.trim(), onClick: save },
+              busy === 'save' ? t('saving') : t('addRule')))),
+        notice ? h('div', { className: 'dm-note dm-note-good' }, notice) : null)
+    }
+
     function AssistantSettings({ api, t, state, onChanged }) {
       const s = state?.settings ?? {}
       const assistants = state?.assistants ?? []
@@ -1767,7 +1912,9 @@ window.__ModuleLoader__.load({
       const current = assistants.find(a => a.accountId === accountId) ?? null
       const initial = () => ({
         name: current?.name ?? s.assistantName ?? 'Dot',
-        replyMode: current?.replyMode ?? 'manual',
+        // Fall back to the global default when this mailbox has no saved
+        // assistant record yet, so the card shows the mode that is in force.
+        replyMode: current?.replyMode ?? s.replyMode ?? 'manual',
         ccOwner: current?.ccOwner !== false,
         selfIntro: current?.selfIntro ?? '',
         autoReplyDaily: current?.autoReplyDaily ?? 20,
@@ -1826,6 +1973,9 @@ window.__ModuleLoader__.load({
               className: `dm-mode-card${form.replyMode === key ? ' is-on' : ''}`,
               onClick: () => set({ replyMode: key }),
             }, h('strong', null, label), h('span', null, help)))),
+          form.replyMode === 'review'
+            ? h('div', { className: 'dm-note' }, t('reviewRuleHint'))
+            : null,
           h('p', { className: 'dm-help' }, t('settingsMap')),
           h('label', { className: 'dm-inline' },
             h('input', { type: 'checkbox', checked: form.ccOwner, onChange: e => set({ ccOwner: e.target.checked }) }),
@@ -1853,6 +2003,7 @@ window.__ModuleLoader__.load({
               h('input', { value: form.name, onChange: e => set({ name: e.target.value }), placeholder: 'Dot' }))),
           h('div', { className: 'dm-row' },
             h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: saveSettings }, busy === 'save' ? t('saving') : t('saveSettings')))),
+        h(RulesCard, { api, t, state, accountId, replyMode: form.replyMode, onChanged, setError }),
         )
     }
 
@@ -2083,6 +2234,9 @@ window.__ModuleLoader__.load({
     const inject = ['slots', 'locale']
     const module = { exports: {} }
     module.exports.NS = NS
+    // Locale tables, for tests that check the words a person actually reads.
+    module.exports.zh = zh
+    module.exports.en = en
     module.exports.PANEL_ID = PANEL_ID
     module.exports.apply = apply
     module.exports.inject = inject
@@ -2092,6 +2246,9 @@ window.__ModuleLoader__.load({
     module.exports.parseRecipients = parseRecipients
     module.exports.AccountForm = AccountForm
     module.exports.AccountList = AccountList
+    module.exports.BlockedList = BlockedList
+    module.exports.AssistantSettings = AssistantSettings
+    module.exports.RulesCard = RulesCard
     module.exports.CampaignPanel = CampaignPanel
     module.exports.DotmailPanelDot = DotmailPanelDot
     return module.exports

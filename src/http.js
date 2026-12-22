@@ -306,6 +306,12 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId is required')
         return sendOk(res, await engine.dismissUnsubscribe({ accountId: body.accountId, email: body.email }))
       }
+      if (route === 'unsubscribe/release') {
+        if (typeof engine.releaseHeld !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Releasing held letters is not available')
+        if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId is required')
+        if (typeof body.email !== 'string' || !body.email) fail('INVALID_INPUT', 'email is required')
+        return sendOk(res, await engine.releaseHeld({ accountId: body.accountId, email: body.email }))
+      }
       if (route === 'blocked/remove') {
         if (typeof engine.unsuppress !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Blocking is not available')
         if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId is required')
