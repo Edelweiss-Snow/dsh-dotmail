@@ -180,11 +180,8 @@ window.__ModuleLoader__.load({
       subjectPh: '填写主题',
       bodyPh: '在这里写正文。想让信里出现对方的名字，就点下面的「收件人名字」。',
       bodyHelpNew: '写在双花括号里的内容会换成每个人的信息，例如 {{收件人名字}}；不用也可以，纯文本照样发。',
-      insertVar: '插入：',
       varName: '收件人名字',
       varEmail: '收件人邮箱',
-      varCustom: '其他信息…',
-      customVarPrompt: '变量名（例如 venue、餐厅）',
       varsUsed: '逐人替换：',
       varNoSample: '第一个收件人还没填',
       previewTitle: '对方实际会看到',
@@ -436,11 +433,8 @@ window.__ModuleLoader__.load({
       subjectPh: 'Subject line',
       bodyPh: 'Write the body here. Use the buttons below to drop in the recipient name.',
       bodyHelpNew: 'Anything in double braces is replaced per recipient, e.g. {{收件人名字}}. Plain text works too.',
-      insertVar: 'Insert:',
       varName: 'recipient name',
       varEmail: 'recipient email',
-      varCustom: 'another variable…',
-      customVarPrompt: 'Variable name (e.g. venue, 餐厅)',
       varsUsed: 'Replaced per recipient:',
       varNoSample: 'first recipient has no value yet',
       previewTitle: 'What they will actually receive',
@@ -1271,7 +1265,6 @@ window.__ModuleLoader__.load({
       const [previewOpen, setPreviewOpen] = useState(false)
       const [busy, setBusy] = useState('')
       const [error, setError] = useState('')
-      const bodyRef = useRef(null)
       const set = patch => setForm(prev => ({ ...prev, ...patch }))
       if (!accounts.length) return h('div', { className: 'dm-empty' }, t('noAccounts'))
 
@@ -1329,26 +1322,6 @@ window.__ModuleLoader__.load({
         }
         return [...bad.entries()]
       }, [recipients, usedVariables])
-
-      const insertToken = (token) => {
-        const el = bodyRef.current
-        const start = el && typeof el.selectionStart === 'number' ? el.selectionStart : form.body.length
-        const end = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : form.body.length
-        const next = `${form.body.slice(0, start)}${token}${form.body.slice(end)}`
-        set({ body: next })
-        if (el) {
-          const caret = start + token.length
-          setTimeout(() => { try { el.focus(); el.setSelectionRange(caret, caret) } catch { /* detached */ } }, 0)
-        }
-      }
-      const insertCustom = () => {
-        const name = window.prompt(t('customVarPrompt'))
-        if (!name) return
-        // Braces and line breaks would end the slot early; everything else,
-        // Chinese included, is a usable variable name.
-        const clean = String(name).trim().replace(/[{}\r\n\t]/g, '').slice(0, 24)
-        if (clean) insertToken(`{{${clean}}}`)
-      }
 
       const onFiles = async (event) => {
         const files = Array.from(event.target.files ?? [])
@@ -1474,17 +1447,13 @@ window.__ModuleLoader__.load({
 
         h('div', { className: 'dm-editor' },
           h('div', { className: 'dm-editor-bar' },
-            h('span', { className: 'dm-muted' }, t('insertVar')),
-            h('button', { type: 'button', className: 'dm-tool', onClick: () => insertToken('{{收件人名字}}') }, t('varName')),
-            h('button', { type: 'button', className: 'dm-tool', onClick: () => insertToken('{{收件人邮箱}}') }, t('varEmail')),
-            h('button', { type: 'button', className: 'dm-tool', onClick: insertCustom }, t('varCustom')),
             h('span', { className: 'dm-bar-spacer' }),
             h('label', { className: 'dm-tool dm-tool-file' },
               busy === 'upload' ? t('uploading') : t('addFile'),
               h('input', { type: 'file', multiple: true, style: { display: 'none' }, onChange: onFiles })),
             h('button', { type: 'button', className: 'dm-tool', disabled: !preview, onClick: () => setPreviewOpen(v => !v) }, t('previewToggle'))),
           h('textarea', {
-            ref: bodyRef, className: 'dm-editor-body', value: form.body,
+            className: 'dm-editor-body', value: form.body,
             placeholder: t('bodyPlaceholder'), onChange: e => set({ body: e.target.value }),
           })),
         usedVariables.size

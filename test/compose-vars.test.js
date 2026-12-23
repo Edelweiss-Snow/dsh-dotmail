@@ -66,7 +66,7 @@ function typeInto(dom, input, value) {
   input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
 }
 
-test('the insert button writes a Chinese slot, and the legend says what it becomes', async () => {
+test('the compose toolbar has no insert-variable buttons; typing a Chinese slot still gets the legend', async () => {
   const { Compose } = loadClient()
   await withDom(async (dom) => {
     const { createRoot } = await import('react-dom/client')
@@ -80,12 +80,21 @@ test('the insert button writes a Chinese slot, and the legend says what it becom
       }))
     })
     const doc = dom.window.document
-    const buttons = [...doc.querySelectorAll('.dm-editor-bar button.dm-tool')]
-    assert.equal(buttons[0].textContent, t('varName'))
+    // The three confusing quick-insert buttons are gone: no recipient-name,
+    // recipient-email or "another variable" buttons in the editor bar.
+    const barText = [...doc.querySelectorAll('.dm-editor-bar button, .dm-editor-bar .dm-tool')].map(b => b.textContent)
+    assert.ok(!barText.includes(t('varName')), 'no 收件人名字 button')
+    assert.ok(!barText.includes(t('varEmail')), 'no 收件人邮箱 button')
+    assert.equal(doc.querySelectorAll('.dm-editor-bar .dm-tool').length, 2, 'only choose-file and preview remain')
 
-    await act(async () => { buttons[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+    // A slot typed by hand is still understood and explained.
     const body = doc.querySelector('.dm-editor-body')
-    assert.equal(body.value, '{{收件人名字}}', 'the slot is readable, not {{name}}')
+    const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set
+    await act(async () => {
+      setValue.call(body, '你好 {{收件人名字}}')
+      body.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    })
+    assert.equal(body.value, '你好 {{收件人名字}}')
     assert.match(doc.querySelector('.dm-vars-used').textContent, /收件人名字/)
     assert.match(doc.querySelector('.dm-vars-used').textContent, new RegExp(t('varNoSample')), 'no recipient yet, so it says so')
 
