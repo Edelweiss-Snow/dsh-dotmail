@@ -769,19 +769,19 @@ window.__ModuleLoader__.load({
     // address/port/encryption; the password is still typed by the human and is
     // never fetched or echoed back.
     const PROVIDERS = [
-      { key: '163', label: '163 / 126', hint: 'passwordHelp163', dom: /(^|\.)(163|126|yeah)\.com$/,
+      { key: '163', label: '163 / 126', hint: 'passwordHelp163', example: 'you@163.com', dom: /(^|\.)(163|126|yeah)\.com$/,
         smtp: { host: 'smtp.163.com', port: 465, secure: true, requireTls: false },
         imap: { host: 'imap.163.com', port: 993, secure: true } },
-      { key: 'qq', label: 'QQ 邮箱', hint: 'passwordHelpQQ', dom: /(^|\.)(qq|foxmail)\.com$/,
+      { key: 'qq', label: 'QQ 邮箱', hint: 'passwordHelpQQ', example: 'you@qq.com', dom: /(^|\.)(qq|foxmail)\.com$/,
         smtp: { host: 'smtp.qq.com', port: 465, secure: true, requireTls: false },
         imap: { host: 'imap.qq.com', port: 993, secure: true } },
-      { key: 'gmail', label: 'Gmail', hint: 'passwordHelpGmail', dom: /(^|\.)gmail\.com$/,
+      { key: 'gmail', label: 'Gmail', hint: 'passwordHelpGmail', example: 'you@gmail.com', dom: /(^|\.)gmail\.com$/,
         smtp: { host: 'smtp.gmail.com', port: 587, secure: false, requireTls: true },
         imap: { host: 'imap.gmail.com', port: 993, secure: true } },
-      { key: 'outlook', label: 'Outlook', hint: 'passwordHelpOutlook', dom: /(^|\.)(outlook|hotmail|live)\.(com|cn)$/,
+      { key: 'outlook', label: 'Outlook', hint: 'passwordHelpOutlook', example: 'you@outlook.com', dom: /(^|\.)(outlook|hotmail|live)\.(com|cn)$/,
         smtp: { host: 'smtp-mail.outlook.com', port: 587, secure: false, requireTls: true },
         imap: { host: 'outlook.office365.com', port: 993, secure: true } },
-      { key: 'custom', label: null, hint: 'passwordHelpCustom', dom: null },
+      { key: 'custom', label: null, hint: 'passwordHelpCustom', example: null, dom: null },
     ]
 
     const EMPTY_ACCOUNT = {
@@ -874,6 +874,9 @@ window.__ModuleLoader__.load({
 
       const activeProvider = providerByKey(form.provider)
       const hintKey = activeProvider?.hint ?? 'passwordHelpCustom'
+      // The example address follows the selected provider: a QQ mailbox should
+      // not be shown a 163.com placeholder. Neutral example for custom/unknown.
+      const emailExample = activeProvider?.example || 'you@example.com'
 
       const payload = useMemo(() => ({
         id: form.id.trim().toLowerCase(),
@@ -929,7 +932,7 @@ window.__ModuleLoader__.load({
         h('p', { className: 'dm-help' }, t('providerHelp')),
         h('div', { className: 'dm-grid2' },
           h(Field, { label: t('accountEmail'), help: t('emailHelp') },
-            h('input', { value: form.email, onChange: e => onEmailChange(e.target.value), placeholder: 'you@163.com', autoComplete: 'email' })),
+            h('input', { value: form.email, onChange: e => onEmailChange(e.target.value), placeholder: emailExample, autoComplete: 'email' })),
           h(Field, { label: t('accountName'), help: t('nameHelp') },
             h('input', { value: form.name, onChange: e => set({ name: e.target.value }), placeholder: '张三' }))),
         h(Field, { label: t('accountPassword'), help: editing ? t('passwordKeep') : t(hintKey) },

@@ -213,6 +213,7 @@ test('account form: typing a known mailbox domain fills the servers, presets swi
   await act(async () => { root.render(React.createElement(AccountForm, { api, t })) })
 
   const byPlaceholder = (placeholder) => document.querySelector(`input[placeholder="${placeholder}"]`)
+  const emailInput = () => document.querySelector('.dm-form input[autocomplete="email"]')
   const numbers = () => [...document.querySelectorAll('input[type=number]')]
   const preset = (label) => [...document.querySelectorAll('.dm-preset')].find(b => b.textContent === label)
   const activePreset = () => document.querySelector('.dm-preset.is-active')
@@ -229,9 +230,11 @@ test('account form: typing a known mailbox domain fills the servers, presets swi
   // IMAP inputs only exist once receiving is switched on.
   assert.equal(byPlaceholder('imap.163.com'), null)
   assert.equal(activePreset(), null)
+  assert.equal(emailInput().placeholder, 'you@example.com', 'no provider chosen yet: stay neutral')
 
   // Typing a 163 address is enough: servers, ports and encryption fill in.
-  await type(byPlaceholder('you@163.com'), 'inkdatura@163.com')
+  await type(emailInput(), 'inkdatura@163.com')
+  assert.equal(emailInput().placeholder, 'you@163.com', 'a detected 163 address may use a 163 example')
   assert.equal(byPlaceholder('smtp.163.com').value, 'smtp.163.com')
   assert.equal(byPlaceholder('imap.163.com').value, 'imap.163.com')
   assert.equal(numbers()[0].value, '465', 'SMTP 465 means direct TLS')
@@ -246,7 +249,15 @@ test('account form: typing a known mailbox domain fills the servers, presets swi
   assert.equal(byPlaceholder('smtp.163.com').value, 'smtp.qq.com')
   assert.equal(byPlaceholder('imap.163.com').value, 'imap.qq.com')
   assert.equal(activePreset()?.textContent, 'QQ 邮箱')
-  assert.equal(byPlaceholder('you@163.com').value, 'inkdatura@163.com', 'picking a preset keeps what was typed')
+  assert.equal(emailInput().value, 'inkdatura@163.com', 'picking a preset keeps what was typed')
+  assert.equal(emailInput().placeholder, 'you@qq.com', 'the placeholder example follows the picked provider')
+  for (const [label, example] of [
+    ['Gmail', 'you@gmail.com'], ['Outlook', 'you@outlook.com'],
+    ['providerCustom', 'you@example.com'], ['163 / 126', 'you@163.com'], ['QQ 邮箱', 'you@qq.com'],
+  ]) {
+    await act(async () => { preset(label).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })) })
+    assert.equal(emailInput().placeholder, example, `${label} must show its own example address`)
+  }
 
   // Port 587 flips to STARTTLS, and the SMTP encryption checkbox reflects it.
   await type(numbers()[0], '587')
