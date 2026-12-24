@@ -192,7 +192,7 @@ test('the panel can tell whether the assistant has a model at all', () => {
   assert.equal(status.provider, 'test')
 })
 
-test('each mailbox has its own assistant, and replies carry the fixed AI disclosure', async () => {
+test('each mailbox has its own assistant, and replies have no default AI footer', async () => {
   const composer = fakeComposer({ body: '收到，我去安排。' })
   const m = makeEngine({ composer })
   await m.engine.updateSettings({ replyMode: 'review' })
@@ -205,25 +205,46 @@ test('each mailbox has its own assistant, and replies carry the fixed AI disclos
   assert.equal(assistant.autoReplyDaily, 5)
   assert.equal(assistant.replyMode, 'review')
   assert.equal(assistant.permissionMode, 'B', 'unset fields fall back to the global defaults')
-  assert.equal(assistant.disclosure, true)
+  assert.equal(assistant.disclosure, false, 'no AI note is enabled by default')
+  assert.equal(assistant.disclosureText, '', 'there is no shipped fallback wording')
 
   await withInbound(m, incoming({ uid: 31 }))
   const body = m.smtp.sent[0].body
-  assert.match(body, /^我是小助手。/)
-  assert.match(body, /收到，我去安排。/)
-  assert.match(body, /AI 助手/, 'the disclosure line is present by default')
+  assert.equal(body, '我是小助手。\n\n收到，我去安排。')
+  assert.doesNotMatch(body, /AI 助手|自动处理并发送/)
 
-  // The panel can report every assistant, and the model still writes the text.
+  // The panel reports the opt-in note fields, while the model still writes the reply.
   assert.equal(m.engine.listAssistants().length, 1)
   assert.equal(m.engine.listAssistants()[0].accountId, 'test')
+  assert.equal(m.engine.listAssistants()[0].disclosure, false)
+  assert.equal(m.engine.listAssistants()[0].disclosureText, '')
 })
 
-test('the disclosure can be switched off per assistant, and instructions stay scoped to one mailbox', async () => {
+test('a custom closing note is opt-in, actual text only, and instructions stay scoped to one mailbox', async () => {
   const m = makeEngine({ composer: fakeComposer({ body: '好的。' }) })
-  await m.engine.updateAssistantSettings('test', { disclosure: false, replyMode: 'review' })
+  await m.engine.updateSettings({ replyMode: 'review' })
+  await m.engine.updateAssistantSettings('test', { replyMode: 'review' })
+  // A boolean persisted by 0.8.1 must not revive the retired fixed sentence.
+  m.store.state.assistants.test = { ...m.store.state.assistants.test, disclosure: true }
+  assert.equal(m.engine.assistantFor('test').disclosure, false)
+  assert.equal(m.engine.assistantFor('test').disclosureText, '')
+  await assert.rejects(m.engine.updateAssistantSettings('test', { disclosure: true }), error => error.code === 'INVALID_INPUT')
+  await assert.rejects(m.engine.updateAssistantSettings('test', { disclosure: true, disclosureText: 'x'.repeat(1001) }), error => error.code === 'INVALID_INPUT')
+  await assert.rejects(m.engine.updateAssistantSettings('test', { disclosureText: 42 }), error => error.code === 'INVALID_INPUT')
+
+  const custom = '— 这封回信由我的邮件助手协助发送。'
+  const enabled = await m.engine.updateAssistantSettings('test', { disclosure: true, disclosureText: `  ${custom}\n  ` })
+  assert.equal(enabled.disclosure, true)
+  assert.equal(enabled.disclosureText, custom, 'outer whitespace is trimmed, custom wording is kept verbatim')
   await aliceRule(m, { accountId: 'test' })
   await withInbound(m, incoming({ uid: 32 }))
-  assert.doesNotMatch(m.smtp.sent[0].body, /AI 助手/)
+  assert.equal(m.smtp.sent[0].body, `好的。\n\n${custom}`)
+  assert.doesNotMatch(m.smtp.sent[0].body, /AI 助手|自动处理并发送/)
+
+  await m.engine.updateAssistantSettings('test', { disclosure: false })
+  assert.equal(m.engine.assistantFor('test').disclosureText, custom, 'disabling keeps the wording for later')
+  await withInbound(m, incoming({ uid: 33 }))
+  assert.equal(m.smtp.sent[1].body, '好的。', 'disabled means no closing note at all')
 
   const scoped = await m.engine.saveRule({ accountId: 'test', from: 'alice@example.test', replyBody: '只在这个邮箱生效' })
   assert.equal(m.engine.matchRule({ accountId: 'test', from: 'alice@example.test' })?.id, scoped.id)
@@ -233,6 +254,37 @@ test('the disclosure can be switched off per assistant, and instructions stay sc
   assert.equal(m.engine.listRules({ accountId: 'test' }).length, 2)
   assert.equal(m.engine.listRules({ accountId: 'other' }).length, 0)
   await assert.rejects(m.engine.saveRule({ accountId: 'ghost', replyBody: 'x' }), (e) => e.code === 'ACCOUNT_UNAVAILABLE')
+})
+
+test('the retired automatic footer is removed from unapproved legacy drafts, but approved or intentional text is kept', async () => {
+  const phrase = '本邮件由 AI 助手自动处理并发送。'
+  const m = makeEngine()
+  const campaign = await m.engine.createCampaign({ accountId: 'test', name: '旧草稿', subject: '给 {{name}}', body: '你好 {{name}}。' })
+  await m.engine.addRecipients({ campaignId: campaign.id, recipients: [
+    { email: 'draft@example.test', name: '草案' },
+    { email: 'approved@example.test', name: '已批' },
+  ] })
+  const messages = m.store.state.campaigns[campaign.id].messages
+  messages[0].body = `你好 草案。\n\n${phrase}`
+  messages[1].body = `你好 已批。\n\n${phrase}`
+  messages[1].status = 'approved'
+  messages[1].approvedAt = 1
+
+  // The same words written in the user's own template must not be stripped.
+  const template = await m.engine.createCampaign({ accountId: 'test', name: '有意保留', subject: '给 {{name}}', body: `你好 {{name}}。\n\n${phrase}` })
+  await m.engine.addRecipients({ campaignId: template.id, recipients: [{ email: 'template@example.test', name: '模板' }] })
+  m.store.commit()
+
+  const reloaded = makeEngine({ dir: m.dir })
+  const after = reloaded.store.state.campaigns[campaign.id].messages
+  assert.equal(after[0].body, '你好 草案。', 'the machine-appended footer is gone from the unapproved draft')
+  assert.equal(after[1].body, `你好 已批。\n\n${phrase}`, 'approved content is not rewritten after the fact')
+  const preview = await reloaded.engine.previewCampaign({ campaignId: campaign.id })
+  assert.equal(preview.preview.length, 1)
+  assert.equal(preview.preview[0].to, 'draft@example.test')
+  assert.equal(preview.preview[0].body, '你好 草案。', 'the new approval preview matches the body that would be sent')
+  const intentional = reloaded.store.state.campaigns[template.id].messages[0]
+  assert.equal(intentional.body, `你好 模板。\n\n${phrase}`, 'wording supplied by the template is left to its author')
 })
 
 test('a personal mailbox is never polled, and the role can be switched back', async () => {

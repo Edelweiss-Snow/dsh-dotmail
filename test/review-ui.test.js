@@ -120,6 +120,14 @@ const setCheckbox = async (dom, input, checked, act) => {
   })
 }
 
+const setInput = async (dom, input, value, act) => {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set
+    setter.call(input, value)
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+}
+
 function withRealApi(engine, configured, fn) {
   const { api, restore } = realApi(engine, configured)
   return withDom(async dom => { try { return await fn(dom, api) } finally { restore() } })
@@ -139,15 +147,33 @@ test('the real settings form echoes your address, saves draft-first, and does no
     // Checkbox order: ccOwner, disclosure, draftFirst, memory.
     const boxes = [...doc.querySelectorAll('input[type="checkbox"]')]
     assert.equal(boxes.length, 4)
+    assert.equal(boxes[1].checked, false, 'the custom closing note is off by default')
     assert.equal(boxes[2].checked, false)
+    const noteInput = doc.querySelector(`input[placeholder="${t('disclosureTextPh')}"]`)
+    assert.ok(noteInput, 'the custom wording field is present')
+    assert.equal(noteInput.value, '', 'there is no prefilled AI sentence')
+    await setCheckbox(dom, boxes[1], true, act)
     await setCheckbox(dom, boxes[2], true, act)
-    const save = [...doc.querySelectorAll('button')].find(b => b.textContent === t('saveSettings'))
-    await click(dom, save, act)
+    const saveButton = () => [...doc.querySelectorAll('button')].find(b => b.textContent === t('saveSettings'))
+    await click(dom, saveButton(), act)
     await act(async () => { await new Promise(r => setTimeout(r, 0)) })
-    const stored = m.engine.listAssistants().find(a => a.accountId === 'test')
+    assert.equal(doc.querySelector('[role="alert"]')?.textContent, t('disclosureRequired'), 'ticking the note without wording is explained in the form')
+    let stored = m.engine.listAssistants().find(a => a.accountId === 'test')
+    assert.equal(stored.disclosure, false, 'an empty note does not save an enabled option')
+    assert.equal(stored.draftFirst, false, 'the rejected save stores nothing')
+
+    await setInput(dom, noteInput, '— 我的邮件助手', act)
+    assert.equal(boxes[1].checked, true, 'editing the wording leaves the opt-in checkbox as the owner set it')
+    await click(dom, saveButton(), act)
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    assert.equal(doc.querySelector('[role="alert"]'), null)
+    stored = m.engine.listAssistants().find(a => a.accountId === 'test')
+    assert.equal(stored.disclosure, true, 'ticking the option and pressing Save stores it')
+    assert.equal(stored.disclosureText, '— 我的邮件助手', 'the owner-written wording is saved verbatim')
     assert.equal(stored.draftFirst, true, 'ticking draft-first and pressing Save stores it')
     assert.deepEqual(stored.trustedSenders, ['boss@example.test'], 'and Save did not empty your address')
     assert.equal(m.engine.assistantFor('test').memory, true, 'untouched memory stays on')
+    assert.equal(m.engine.assistantFor('test').disclosureText, '— 我的邮件助手')
     await act(async () => { root.unmount() })
   })
 })

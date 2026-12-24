@@ -324,8 +324,11 @@ window.__ModuleLoader__.load({
       assistantNameLabel: '助手叫什么名字',
       assistantNameHelp: '回信里用它自称，默认 Dot',
       assistantMailbox: '这是哪个助手的邮箱',
-      disclosureLabel: '自动加一行「这是 AI 助手」的说明',
-      disclosureHelp: '固定文案，助手改不了；不需要可以关掉。',
+      disclosureLabel: '在邮件末尾追加自定义说明',
+      disclosureTextLabel: '末尾说明文字',
+      disclosureTextPh: '例如：本邮件由我的邮件助手协助发送。',
+      disclosureHelp: '默认关闭，不追加任何说明。填写文字并勾选上面的选项后，原文会附在活动和回信正文最后；取消勾选只会停用，文字仍会保留。',
+      disclosureRequired: '已勾选追加说明，请填写末尾说明文字，或取消勾选。',
       modelReady: '回信由这个模型写：',
       modelMissing: '没有可用的默认模型，自动回信会全部转为你确认。',
       selfIntroLabel: '自我介绍（放在回信开头）',
@@ -614,8 +617,11 @@ window.__ModuleLoader__.load({
       assistantNameLabel: 'Assistant name',
       assistantNameHelp: 'How it refers to itself; Dot by default',
       assistantMailbox: 'Which assistant mailbox',
-      disclosureLabel: 'Add the "sent by an AI assistant" line',
-      disclosureHelp: 'Fixed wording the assistant cannot edit; turn it off if unneeded.',
+      disclosureLabel: 'Append a custom closing note to messages',
+      disclosureTextLabel: 'Custom closing note',
+      disclosureTextPh: 'e.g. This message was sent with help from my mail assistant.',
+      disclosureHelp: 'Off by default; nothing is appended. If you enter text and tick the option above, it is added verbatim at the end of campaign and reply bodies. Unticking disables the note but keeps your text.',
+      disclosureRequired: 'Enter the custom closing note, or untick the option to append it.',
       modelReady: 'Replies are written by',
       modelMissing: 'No default model is available, so every auto-reply waits for you.',
       selfIntroLabel: 'Self-introduction (prefixed to replies)',
@@ -2167,7 +2173,8 @@ window.__ModuleLoader__.load({
         ccOwner: current?.ccOwner !== false,
         selfIntro: current?.selfIntro ?? '',
         autoReplyDaily: current?.autoReplyDaily ?? 20,
-        disclosure: current?.disclosure !== false,
+        disclosure: current?.disclosure === true && Boolean(String(current?.disclosureText ?? '').trim()),
+        disclosureText: current?.disclosureText ?? '',
         draftFirst: current?.draftFirst === true,
         memory: current?.memory !== false,
         ownerEmail: (current?.trustedSenders ?? []).join(', '),
@@ -2182,8 +2189,14 @@ window.__ModuleLoader__.load({
       const saveSettings = async () => {
         setBusy('save'); setError(''); setNotice('')
         try {
+          const disclosureText = String(form.disclosureText ?? '').trim()
+          if (form.disclosure && !disclosureText) {
+            setError(t('disclosureRequired'))
+            return
+          }
           await api.saveSettings({
             ...form,
+            disclosureText,
             trustedSenders: String(form.ownerEmail ?? '').split(/[\s,;，；]+/).map(x => x.trim()).filter(Boolean),
             accountId,
           })
@@ -2239,6 +2252,11 @@ window.__ModuleLoader__.load({
           h('label', { className: 'dm-inline' },
             h('input', { type: 'checkbox', checked: form.memory, onChange: e => set({ memory: e.target.checked }) }),
             h('span', null, t('memoryLabel'))),
+          h(Field, { label: t('disclosureTextLabel'), help: t('disclosureHelp') },
+            h('input', {
+              value: form.disclosureText, maxLength: 1000, placeholder: t('disclosureTextPh'),
+              onChange: e => set({ disclosureText: e.target.value }),
+            })),
           h(Field, { label: t('ownerWhoLabel'), help: t('ownerWhoHelp') },
             h('input', {
               value: form.ownerEmail, placeholder: '1759279542@qq.com', autoComplete: 'email',

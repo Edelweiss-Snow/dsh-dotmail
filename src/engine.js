@@ -9,17 +9,26 @@ import { extractText } from './extract.js'
 
 const MESSAGE_LIMIT = 20000
 const MAX_RETRIES = 3
-// Dotmail stamps every outgoing message with a disclosure the model cannot
-// edit. Ours is equally fixed; only whether it appears is configurable.
-const DISCLOSURE = '本邮件由 AI 助手自动处理并发送。'
-// Reply bodies are assembled inline, but campaign templates render per
-// recipient and are stored as drafts. Centralising the append keeps the two
-// paths from drifting: a copy already carrying the line is never doubled.
-function campaignDisclosure(body, enabled) {
-  if (!enabled) return body
-  const trimmed = String(body ?? '').replace(/\s+$/, '')
-  if (trimmed.includes(DISCLOSURE)) return trimmed
-  return `${trimmed}\n\n${DISCLOSURE}`
+// Unlike Dotmail, nothing is stamped on a letter by default. An owner may
+// choose their own closing note; it is opt-in and added literally after the
+// reply or rendered campaign body, so neither the model nor template
+// variables can rewrite it. There is no shipped fallback sentence.
+const MAX_CLOSING_NOTE = 1000
+// Only used to recognise and remove the retired automatic footer from
+// unapproved drafts saved by earlier versions. It is never added to mail.
+const LEGACY_AI_PHRASE = '本邮件由 AI 助手自动处理并发送。'
+const LEGACY_AI_FOOTER = `\n\n${LEGACY_AI_PHRASE}`
+function normalizeClosingNote(value) {
+  if (typeof value !== 'string') fail('INVALID_INPUT', 'disclosureText must be a string')
+  const normalized = value.replace(/\r\n?/g, '\n').trim()
+  if (normalized.length > MAX_CLOSING_NOTE) {
+    fail('INVALID_INPUT', `disclosureText must be at most ${MAX_CLOSING_NOTE} characters`)
+  }
+  return normalized
+}
+function appendClosingNote(body, note) {
+  if (!note) return body
+  return `${String(body ?? '').replace(/\s+$/, '')}\n\n${note}`
 }
 // A cc hand-off answers the whole thread. Beyond this many people one answer
 // has become a broadcast, so it falls back to the owner alone.
@@ -268,10 +277,17 @@ export class DotmailEngine {
    *
    * `approvalMode: 'batch'` is valid again for the explicit bulk-send entry;
    * campaigns without a policy or with an unknown value read as per_message.
+   *
+   * Earlier versions appended a fixed AI footer to every generated campaign
+   * body. Remove that machine-added suffix from drafts nobody approved yet,
+   * so those letters do not silently carry the retired sentence. Approved,
+   * retryable and sent rows are left exactly as authorised or delivered, and
+   * a template that itself contains the wording is not treated as automatic.
    */
   #migrateCampaigns() {
     let changed = false
     for (const campaign of Object.values(this.#state.campaigns ?? {})) {
+      const templateHasPhrase = typeof campaign.body === 'string' && campaign.body.includes(LEGACY_AI_PHRASE)
       if (campaign.policy && campaign.policy.followUp) {
         delete campaign.policy.followUp
         this.#audit('followup_removed', { campaignId: campaign.id })
@@ -280,6 +296,11 @@ export class DotmailEngine {
       for (const m of campaign.messages ?? []) {
         if (m.kind === 'followup' && ['draft', 'approved', 'retryable'].includes(m.status)) {
           m.status = 'cancelled'; m.cancelReason = 'followup_removed'
+          changed = true
+        }
+        if (!templateHasPhrase && m.status === 'draft' && typeof m.body === 'string' && m.body.endsWith(LEGACY_AI_FOOTER)) {
+          m.body = m.body.slice(0, -LEGACY_AI_FOOTER.length)
+          this.#audit('legacy_ai_footer_removed', { campaignId: campaign.id, messageId: m.id })
           changed = true
         }
       }
@@ -868,12 +889,12 @@ export class DotmailEngine {
         const body = render(campaign.body, vars, 'body')
         if (!subject) fail('EMPTY_RENDER', 'Rendered subject is empty')
         if (!body) fail('EMPTY_RENDER', 'Rendered body is empty')
-        // A campaign the assistant wrote is still the assistant speaking. The
-        // disclosure belongs in the letter itself, exactly as it does in a
-        // reply, and it is appended after rendering so {{variables}} cannot
-        // remove it. `body` stays the LITERAL body template in the record so a
-        // re-render does not stack a second copy.
-        const disclosedBody = campaignDisclosure(body, settings.disclosure)
+        // The optional closing note belongs in the letter itself, exactly as
+        // it does in a reply. Append it after rendering so {{variables}}
+        // cannot rewrite or remove it; `body` stays the literal rendered text
+        // without the note.
+        const closingNote = settings.disclosure ? normalizeClosingNote(settings.disclosureText) : ''
+        const disclosedBody = appendClosingNote(body, closingNote)
         // Per-recipient rendering can expand user data up to 2000 chars per
         // variable. Reject oversize renders instead of letting one recipient
         // make another recipient's approval preview lie about its scope.
@@ -891,9 +912,9 @@ export class DotmailEngine {
           messageId: `<dotmail.${id}@${domain}>`, createdAt: this.clock(),
           dueAt: null, inReplyTo: null, references: [],
         }
-        // `body` above is the template result before disclosure. The stored
-        // draft carries what will actually leave, so the approval preview, the
-        // digest and the SMTP payload cannot disagree.
+        // `body` above is the rendered template before the closing note. The
+        // stored draft carries what will actually leave, so the approval
+        // preview, the digest and the SMTP payload cannot disagree.
         prepared.push({ ...base, kind: 'initial', dueAt: base.createdAt, body: disclosedBody })
       }
       if (prepared.length === 0 && skipped.length > 0) {
@@ -1672,6 +1693,9 @@ export class DotmailEngine {
   assistantFor(accountId) {
     const defaults = this.settings
     const raw = this.#state.assistants?.[accountId] ?? {}
+    const disclosureText = typeof raw.disclosureText === 'string'
+      ? raw.disclosureText.replace(/\r\n?/g, '\n').trim().slice(0, MAX_CLOSING_NOTE)
+      : ''
     return {
       accountId,
       name: typeof raw.name === 'string' && raw.name.trim() ? oneLine(raw.name).slice(0, 60) : defaults.assistantName,
@@ -1682,19 +1706,15 @@ export class DotmailEngine {
       autoReplyDaily: Number.isInteger(raw.autoReplyDaily) ? raw.autoReplyDaily : defaults.autoReplyDaily,
       trustedSenders: Array.isArray(raw.trustedSenders) ? raw.trustedSenders.slice(0, 20) : defaults.trustedSenders,
       draftFirst: raw.draftFirst === undefined ? defaults.draftFirst : raw.draftFirst === true,
-      // Dotmail stamps every message with an AI disclosure that the model
-      // cannot edit. Ours is a fixed line too, switchable per assistant.
-      disclosure: raw.disclosure !== false,
+      // Opt-in per assistant, with owner-written text. A legacy boolean
+      // without custom text is off: never silently stamp the retired line.
+      disclosure: raw.disclosure === true && Boolean(disclosureText),
+      disclosureText,
       // Remembering earlier exchanges with the same person is what makes a
       // reply feel like an assistant rather than a stranger.
       memory: raw.memory === undefined ? defaults.memory !== false : raw.memory !== false,
       updatedAt: raw.updatedAt ?? null,
     }
-  }
-
-  /** The fixed line that marks a message as written by an assistant. */
-  static get DISCLOSURE() {
-    return DISCLOSURE
   }
 
   listAssistants() {
@@ -1717,6 +1737,7 @@ export class DotmailEngine {
         draftFirst: assistant.draftFirst,
         trustedSenders: assistant.trustedSenders.slice(),
         disclosure: assistant.disclosure,
+        disclosureText: assistant.disclosureText,
         memory: assistant.memory,
         selfIntro: assistant.selfIntro,
       }
@@ -1744,12 +1765,18 @@ export class DotmailEngine {
       }
       if (patch.ccOwner !== undefined && typeof patch.ccOwner !== 'boolean') fail('INVALID_INPUT', 'ccOwner must be true or false')
       if (patch.disclosure !== undefined && typeof patch.disclosure !== 'boolean') fail('INVALID_INPUT', 'disclosure must be true or false')
+      const disclosureText = patch.disclosureText === undefined ? undefined : normalizeClosingNote(patch.disclosureText)
       if (patch.trustedSenders !== undefined) normalizeTrustedSenders(patch.trustedSenders)
       if (patch.draftFirst !== undefined && typeof patch.draftFirst !== 'boolean') fail('INVALID_INPUT', 'draftFirst must be true or false')
       if (patch.memory !== undefined && typeof patch.memory !== 'boolean') fail('INVALID_INPUT', 'memory must be true or false')
 
       this.#state.assistants ??= {}
       const current = this.assistantFor(accountId)
+      const nextDisclosure = patch.disclosure ?? current.disclosure
+      const nextDisclosureText = disclosureText ?? current.disclosureText
+      if (nextDisclosure && !nextDisclosureText) {
+        fail('INVALID_INPUT', 'disclosureText is required when disclosure is true')
+      }
       const next = {
         name: patch.name ?? current.name,
         selfIntro: patch.selfIntro ?? current.selfIntro,
@@ -1757,7 +1784,8 @@ export class DotmailEngine {
         replyMode: patch.replyMode ?? current.replyMode,
         ccOwner: patch.ccOwner ?? current.ccOwner,
         autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
-        disclosure: patch.disclosure ?? current.disclosure,
+        disclosure: nextDisclosure,
+        disclosureText: nextDisclosureText,
         memory: patch.memory ?? current.memory,
         draftFirst: patch.draftFirst ?? current.draftFirst,
         trustedSenders: patch.trustedSenders === undefined ? current.trustedSenders : normalizeTrustedSenders(patch.trustedSenders),
@@ -2062,7 +2090,7 @@ export class DotmailEngine {
       const parts = []
       if (settings.selfIntro) parts.push(settings.selfIntro)
       parts.push(replyBody)
-      if (settings.disclosure) parts.push(DISCLOSURE)
+      if (settings.disclosure && settings.disclosureText) parts.push(settings.disclosureText)
       const recipients = this.#replyRecipients(task, account, settings)
       const message = {
         to: recipients.to,
@@ -2093,8 +2121,8 @@ export class DotmailEngine {
         direction: 'out', accountId: account.id, to: recipients.to.join(', '),
         subject: replySubject, taskId: task.id, kind: 'reply',
         ...(recipients.cc.length ? { cc: recipients.cc.join(', ') } : {}),
-        // Snapshot the actual sent body (including any introduction and the
-        // disclosure appended below) so later edits cannot rewrite history.
+        // Snapshot the actual sent body (including any introduction and
+        // optional closing note) so later edits cannot rewrite history.
         body: message.body,
         ...(outgoing.length ? { attachments: outgoing.map(a => a.filename) } : {}),
       })

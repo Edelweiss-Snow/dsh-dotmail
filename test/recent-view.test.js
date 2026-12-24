@@ -36,11 +36,14 @@ test('reply logs snapshot the full sent text while old reply rows fall back to t
   await m.engine.syncInbox({ accountId: 'test' })
   const task = m.engine.listTasks({})[0]
   const reply = '周五下午三点可以，我会提前十分钟到。'
+  const note = '— 我的邮件助手留'
+  await m.engine.updateAssistantSettings('test', { disclosure: true, disclosureText: note })
   await m.engine.replyToTask({ taskId: task.id, body: reply })
   const sent = m.smtp.sent.at(-1)
   const row = m.engine.listMessages({ direction: 'out' }).messages[0]
   const entry = m.store.state.mailLog.find(x => x.id === row.id)
-  assert.equal(entry.body, sent.body, 'the snapshot includes the greeting and disclosure actually sent')
+  assert.equal(entry.body, sent.body, 'the snapshot includes the optional closing note actually sent')
+  assert.equal(entry.body, `${reply}\n\n${note}`)
   assert.equal(m.engine.readMessage({ id: row.id }).body, sent.body)
 
   // Legacy replies stored only task.replyBody (no self-intro/disclosure).

@@ -90,9 +90,9 @@ test('every panel route works against the real engine, not a stub', async () => 
   assert.equal(ticket.status, 200, ticket.json?.error?.message)
   assert.equal(ticket.json.data.preview.length, 1)
   assert.equal(ticket.json.data.preview[0].to, 'alice@example.test')
-  // Outreach drafts carry the same fixed AI disclosure as replies, so the
-  // approved preview, the digest and the SMTP payload all show the real body.
-  assert.equal(ticket.json.data.preview[0].body, '你好 Alice，这是一封测试。\n\n本邮件由 AI 助手自动处理并发送。')
+  // No AI footer is stamped on a new campaign by default.
+  assert.equal(ticket.json.data.preview[0].body, '你好 Alice，这是一封测试。')
+  assert.doesNotMatch(ticket.json.data.preview[0].body, /AI 助手|自动处理并发送/)
   const { digest } = ticket.json.data
   assert.ok(digest)
 
@@ -100,6 +100,22 @@ test('every panel route works against the real engine, not a stub', async () => 
   assert.equal(detail.status, 200, detail.json?.error?.message)
   assert.equal(detail.json.data.campaign.id, campaignId)
   assert.equal(detail.json.data.ticket.digest, digest)
+
+  // The settings route accepts the custom wording; new campaigns append it
+  // verbatim after rendering variables.
+  const note = '— 署名：{{owner}} 的邮件助手'
+  const settingsSaved = await post(handler, 'settings/save', { accountId: 'work', disclosure: true, disclosureText: note })
+  assert.equal(settingsSaved.status, 200, settingsSaved.json?.error?.message)
+  assert.equal(settingsSaved.json.data.disclosure, true)
+  assert.equal(settingsSaved.json.data.disclosureText, note)
+  const second = await post(handler, 'campaigns/create', {
+    accountId: 'work', name: '自测自定义说明', subject: '给 {{name}} 的第二封',
+    body: '你好 {{name}}，这是第二封。', recipients: [{ email: 'carol@example.test', name: 'Carol' }],
+  })
+  assert.equal(second.status, 200, second.json?.error?.message)
+  const secondTicket = await post(handler, 'campaigns/ticket', { campaignId: second.json.data.id })
+  assert.equal(secondTicket.status, 200, secondTicket.json?.error?.message)
+  assert.equal(secondTicket.json.data.preview[0].body, `你好 Carol，这是第二封。\n\n${note}`)
 
   const approved = await post(handler, 'campaigns/approve', { campaignId, digest, approved: true })
   assert.equal(approved.status, 200, approved.json?.error?.message)

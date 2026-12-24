@@ -226,7 +226,7 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (body.accountId !== undefined && typeof engine.updateAssistantSettings === 'function') {
           if (typeof body.accountId !== 'string' || !body.accountId) fail('INVALID_INPUT', 'accountId must be a mailbox id')
           const patch = {}
-          for (const key of ['name', 'selfIntro', 'replyMode', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure', 'draftFirst', 'memory', 'trustedSenders']) {
+          for (const key of ['name', 'selfIntro', 'replyMode', 'permissionMode', 'ccOwner', 'autoReplyDaily', 'disclosure', 'disclosureText', 'draftFirst', 'memory', 'trustedSenders']) {
             if (body[key] !== undefined) patch[key] = body[key]
           }
           return sendOk(res, await engine.updateAssistantSettings(body.accountId, patch))

@@ -52,6 +52,8 @@ test('batch approval: one ticket carries every draft, and editing any one of the
 
 test('batch pump delivers the rest after maxPerRun, one personal copy per recipient', async () => {
   const m = makeEngine()
+  const note = '— 署名：{{owner}} 的邮件助手'
+  await m.engine.updateAssistantSettings('test', { disclosure: true, disclosureText: note })
   const c = await campaignWithRecipients(m.engine, people(), { approvalMode: 'batch', minSpacingMs: 0, maxPerRun: 2 })
   const ticket = await m.engine.buildApprovalTicket({ campaignId: c.id })
   await m.engine.recordApproval({ campaignId: c.id, digest: ticket.digest, approved: true })
@@ -63,7 +65,8 @@ test('batch pump delivers the rest after maxPerRun, one personal copy per recipi
   const peeled = await m.engine.pumpBatchDeliveries()
   assert.equal(peeled.sent, 1)
   assert.deepEqual(m.smtp.sent.map(message => message.to), ['p0@example.test', 'p1@example.test', 'p2@example.test'])
-  assert.ok(m.smtp.sent.every(message => message.body.includes('Moss') && message.body.includes('本邮件由 AI 助手')), 'each copy renders its own variables and keeps the disclosure')
+  assert.ok(m.smtp.sent.every(message => message.body.includes('Moss') && message.body.endsWith(`\n\n${note}`)), 'each copy renders its own variables and appends the opted-in note verbatim')
+  assert.ok(m.smtp.sent.every(message => !message.body.includes('本邮件由 AI 助手')), 'no retired fixed sentence is added')
   assert.equal((await m.engine.pumpBatchDeliveries()).sent, 0, 'nothing is sent twice')
 })
 

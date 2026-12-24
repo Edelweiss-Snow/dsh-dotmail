@@ -36,7 +36,7 @@ async function mail(m, overrides) {
 
 const panelPayload = a => ({
   accountId: a.accountId, name: a.name, selfIntro: a.selfIntro, replyMode: a.replyMode,
-  ccOwner: a.ccOwner, autoReplyDaily: a.autoReplyDaily, disclosure: a.disclosure,
+  ccOwner: a.ccOwner, autoReplyDaily: a.autoReplyDaily, disclosure: a.disclosure, disclosureText: a.disclosureText,
   draftFirst: a.draftFirst === true, memory: a.memory,
   trustedSenders: String((a.trustedSenders ?? []).join(', ')).split(/[\s,;，；]+/).filter(Boolean),
 })
@@ -48,6 +48,8 @@ test('panel settings round-trip: draft-first persists, and saving does not wipe 
   const before = (await call('state')).data.assistants.find(a => a.accountId === 'test')
   assert.deepEqual(before.trustedSenders, [BOSS], 'listAssistants exposes the address for the form to echo')
   assert.equal(before.draftFirst, false)
+  assert.equal(before.disclosure, false, 'no closing note is enabled by default')
+  assert.equal(before.disclosureText, '')
 
   const saved = await call('settings/save', { ...panelPayload(before), draftFirst: true, memory: false })
   assert.equal(saved.status, 200)
@@ -62,6 +64,17 @@ test('panel settings round-trip: draft-first persists, and saving does not wipe 
   // Saving again with what the form now shows must be a no-op for the address.
   await call('settings/save', panelPayload(a))
   assert.deepEqual(m.engine.assistantFor('test').trustedSenders, [BOSS])
+
+  // The custom note round-trips separately from its opt-in checkbox.
+  const note = '— 我的邮件助手'
+  const noted = await call('settings/save', { ...panelPayload(a), disclosure: true, disclosureText: note })
+  assert.equal(noted.status, 200, JSON.stringify(noted))
+  assert.equal(noted.data.disclosure, true)
+  assert.equal(noted.data.disclosureText, note)
+  const reloaded = (await call('state')).data.assistants.find(x => x.accountId === 'test')
+  assert.equal(reloaded.disclosure, true)
+  assert.equal(reloaded.disclosureText, note)
+  assert.equal(reloaded.draftFirst, true, 'saving the note did not disturb other form fields')
   // The stranger falls back to sender-only; the owner copied on a thread still reaches everyone.
   await m.engine.saveRule({ from: BOSS, instruction: '先应下来。' })
   await mail(m, { uid: 31, from: [{ address: BOSS }], to: [{ address: 'owner@example.test' }], cc: [{ address: 'other@example.test' }], messageId: '<boss@x>', subject: '交代' })
