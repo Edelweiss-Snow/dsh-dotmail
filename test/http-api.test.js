@@ -40,6 +40,7 @@ function fakeEngine(overrides = {}) {
     syncInbox: async () => ({ accounts: [] }),
     readReply: async ({ replyId }) => ({ id: replyId, text: 'hello' }),
     listMessages: input => { calls.push(['listMessages', input]); return { messages: [], total: 0, hasMore: false, nextBefore: null } },
+    readMessage: input => { calls.push(['readMessage', input]); return { id: input.id, body: '' } },
     proposeReply: async (input) => { calls.push(['proposeReply', input]); return { status: 'draft' } },
     suppress: async () => ({ suppressed: true }),
     verifyAccount: async () => ({ ok: true, checked: {} }),
@@ -235,6 +236,39 @@ test('messages/list forwards search and paging, and rejects malformed filters', 
     })
     assert.equal(bad.status, 400, JSON.stringify(body))
   }
+})
+
+test('messages/detail forwards one id, rejects malformed input, and maps a missing record to 404', async () => {
+  const engine = fakeEngine({
+    readMessage: input => {
+      engine.calls.push(['readMessage', input])
+      if (input.id === 'missing') {
+        const error = new Error('Unknown message: missing')
+        error.code = 'MESSAGE_NOT_FOUND'
+        throw error
+      }
+      return { id: input.id, direction: 'out', body: 'sent words', bodySource: 'campaign' }
+    },
+  })
+  const handler = createDotmailHttpHandler({ engine })
+  const found = await call(handler, {
+    method: 'POST', url: '/api/dotmail/messages/detail', body: { id: 'mail_1' },
+    headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(found.status, 200, found.json?.error?.message)
+  assert.equal(found.json.data.body, 'sent words')
+  assert.deepEqual(engine.calls.filter(c => c[0] === 'readMessage'), [['readMessage', { id: 'mail_1' }]])
+
+  const missing = await call(handler, {
+    method: 'POST', url: '/api/dotmail/messages/detail', body: { id: 'missing' },
+    headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(missing.status, 404)
+  const bad = await call(handler, {
+    method: 'POST', url: '/api/dotmail/messages/detail', body: { id: '   ' },
+    headers: { 'content-type': 'application/json' },
+  })
+  assert.equal(bad.status, 400)
 })
 
 test('GET state carries the first recent page plus its match count', async () => {

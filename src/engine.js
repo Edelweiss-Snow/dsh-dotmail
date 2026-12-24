@@ -1266,7 +1266,11 @@ export class DotmailEngine {
           const index = { campaignId: campaign.id, messageId: m.id, recipient: m.email, kind: m.kind }
           this.#state.sentIndex[actual] = index
           this.#state.sentIndex[m.messageId] = index
-          this.#logMail({ direction: 'out', accountId: campaign.accountId, to: m.email, subject: m.subject, campaignId: campaign.id, kind: m.kind })
+          this.#logMail({
+            direction: 'out', accountId: campaign.accountId, to: m.email, subject: m.subject,
+            campaignId: campaign.id, kind: m.kind, messageId: m.id,
+            ...(ownerCopy.length ? { cc: ownerCopy.join(', ') } : {}),
+          })
           this.#audit('smtp_accepted', { campaignId: campaign.id, messageId: m.id, kind: m.kind, recipient: m.email })
           result.sent.push({ id: m.id, to: m.email, kind: m.kind, messageId: actual })
           sentThisRun += 1
@@ -2089,6 +2093,10 @@ export class DotmailEngine {
         direction: 'out', accountId: account.id, to: recipients.to.join(', '),
         subject: replySubject, taskId: task.id, kind: 'reply',
         ...(recipients.cc.length ? { cc: recipients.cc.join(', ') } : {}),
+        // Snapshot the actual sent body (including any introduction and the
+        // disclosure appended below) so later edits cannot rewrite history.
+        body: message.body,
+        ...(outgoing.length ? { attachments: outgoing.map(a => a.filename) } : {}),
       })
       this.#audit('task_replied', {
         taskId: task.id, to: recipients.to.join(', '), auto: task.ruleId ? 'rule' : 'manual',
@@ -2407,6 +2415,81 @@ export class DotmailEngine {
     })
   }
 
+  /**
+   * Re-open one row from the combined recent-mail log, without touching the
+   * mailbox or changing any status. Received letters are read from their
+   * stored task. Campaign mail resolves its exact sent body from the message.
+   * Older reply records stored only `task.replyBody`, and old self-test rows
+   * stored no body at all: report that honestly instead of inventing content.
+   */
+  readMessage({ id } = {}) {
+    if (typeof id !== 'string' || !id.trim() || id.length > 200) {
+      fail('INVALID_INPUT', 'id must be a recent-message record id')
+    }
+    const key = id.trim()
+    if (key.startsWith('task:')) {
+      const task = this.#state.tasks?.[key.slice(5)]
+      if (!task) fail('MESSAGE_NOT_FOUND', `Unknown message: ${key}`)
+      return {
+        id: key, direction: 'in', accountId: task.accountId,
+        peer: task.from, peerName: task.fromName ?? '', subject: task.subject ?? '',
+        at: task.receivedAt, body: task.text ?? '', bodySource: 'task',
+        bodyNote: String(task.bodyNote ?? ''),
+        attachments: (task.attachments ?? []).map(a => ({ filename: a.filename, size: a.size ?? null })),
+        untrustedContent: true,
+      }
+    }
+    const entry = (this.#state.mailLog ?? []).find(m => m.id === key)
+    if (!entry) fail('MESSAGE_NOT_FOUND', `Unknown message: ${key}`)
+    const view = {
+      id: entry.id, direction: 'out', accountId: entry.accountId,
+      peer: entry.to, peerName: '', subject: entry.subject ?? '', at: entry.at,
+      kind: entry.kind ?? 'mail',
+      ...(entry.cc ? { cc: entry.cc } : {}),
+    }
+    if (typeof entry.body === 'string') {
+      return {
+        ...view, body: entry.body, bodySource: 'saved',
+        attachments: (Array.isArray(entry.attachments) ? entry.attachments : [])
+          .filter(filename => typeof filename === 'string')
+          .map(filename => ({ filename, size: null })),
+      }
+    }
+    if (entry.taskId) {
+      const task = this.#state.tasks?.[entry.taskId]
+      if (task && typeof task.replyBody === 'string') {
+        return { ...view, body: task.replyBody, bodySource: 'reply_draft', attachments: [] }
+      }
+      return {
+        ...view, body: '', bodySource: null,
+        bodyOmittedReason: task ? 'legacy_record' : 'deleted_task',
+      }
+    }
+    if (entry.campaignId && entry.kind !== 'selftest') {
+      const campaign = this.#state.campaigns?.[entry.campaignId]
+      if (campaign) {
+        let target = entry.messageId ? campaign.messages.find(m => m.id === entry.messageId) : null
+        if (!target) {
+          // Rows written before mailLog carried `messageId`: choose the sent
+          // copy matching address, kind and subject, closest to the logged time.
+          const candidates = campaign.messages.filter(m =>
+            m.email === entry.to && m.kind === entry.kind && m.subject === entry.subject &&
+            typeof m.body === 'string' && Number.isFinite(m.sentAt))
+          candidates.sort((a, b) => Math.abs(a.sentAt - entry.at) - Math.abs(b.sentAt - entry.at) || b.sentAt - a.sentAt)
+          target = candidates[0] ?? null
+        }
+        if (target) {
+          return {
+            ...view, messageId: target.id, body: target.body, bodySource: 'campaign',
+            status: target.status, ...(target.sentAt ? { sentAt: target.sentAt } : {}),
+            attachments: (campaign.attachments ?? []).map(a => ({ filename: a.filename, size: a.size ?? null })),
+          }
+        }
+      }
+    }
+    return { ...view, body: '', bodySource: null, bodyOmittedReason: 'legacy_record' }
+  }
+
   /** "Draft it, don't send it" for one message. */
   async setTaskDraftOnly({ taskId, draftOnly = true } = {}) {
     return this.#serial(async () => {
@@ -2524,7 +2607,7 @@ export class DotmailEngine {
       const info = await this.smtp.send({ account, password: account.password, message })
       const accepted = addressList(info?.accepted)
       if (!isAccepted(accepted, target)) fail('SEND_NOT_ACCEPTED', 'The SMTP server did not accept the self-test message')
-      this.#logMail({ direction: 'out', accountId: id, to: target, subject: message.subject, kind: 'selftest' })
+      this.#logMail({ direction: 'out', accountId: id, to: target, subject: message.subject, kind: 'selftest', body: message.body })
       this.#audit('selftest_sent', { accountId: id, to: target })
       this.#commit()
       return { sent: true, to: target, subject: message.subject, response: String(info?.response ?? '').slice(0, 200) }

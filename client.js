@@ -47,6 +47,18 @@ window.__ModuleLoader__.load({
       recentCount: '共 {n} 条',
       recentShown: '显示 {shown}/{total}',
       recentMore: '加载更早的记录',
+      viewMessage: '查看',
+      hideMessage: '收起',
+      messageDetailTitle: '邮件内容',
+      detailFrom: '发件人',
+      detailTo: '收件人',
+      detailCc: '抄送',
+      detailSubject: '主题',
+      detailTime: '时间',
+      detailAttachmentsNote: '附件只显示了文件名；原文件不保存在这里。',
+      detailLegacyReply: '这封回信当时只保存了回复正文（最多 4000 字，可能不含开场白或披露说明）；完整原文以邮箱「已发送」副本为准。',
+      detailUnavailable: '这条旧记录没有保存正文。若邮箱里有「已发送」副本，可以在邮箱中查看原文；之后发出的邮件会在这里保留正文。',
+      detailDeletedTask: '这封回信对应的来信记录已删除，本机没有留下正文。若邮箱里有「已发送」副本，可以在邮箱中查看原文。',
       dirIn: '收到',
       dirOut: '发出',
       confirmDeleteMail: '删除这条记录？已发出的邮件对方仍然收得到。',
@@ -393,6 +405,18 @@ window.__ModuleLoader__.load({
       recentCount: '{n} in total',
       recentShown: 'Showing {shown}/{total}',
       recentMore: 'Load older records',
+      viewMessage: 'View',
+      hideMessage: 'Hide',
+      messageDetailTitle: 'Message content',
+      detailFrom: 'From',
+      detailTo: 'To',
+      detailCc: 'Cc',
+      detailSubject: 'Subject',
+      detailTime: 'Time',
+      detailAttachmentsNote: 'Only attachment filenames are shown; the original files are not stored here.',
+      detailLegacyReply: 'Only the reply body was saved for this older reply (up to 4,000 characters, and it may omit the greeting or disclosure). Check the Sent copy in your mailbox for the exact sent message.',
+      detailUnavailable: 'This older record did not save the body. If your mailbox has a Sent copy, you can read it there; messages sent from now on will keep their body here.',
+      detailDeletedTask: 'The incoming message this reply answered was deleted, so no body remains here. Check the Sent copy in your mailbox for the exact sent message.',
       dirIn: 'In', dirOut: 'Out',
       confirmDeleteMail: 'Delete this record? Mail already sent still reaches the other side.',
       deleteRecord: 'Delete',
@@ -683,6 +707,7 @@ window.__ModuleLoader__.load({
         sync: body => request('inbox/sync', body),
         readReply: body => request('replies/read', body),
         readTask: body => request('tasks/read', body),
+        messageDetail: body => request('messages/detail', body),
         replyTask: body => request('tasks/reply', body),
         taskStatus: body => request('tasks/status', body),
         saveSettings: body => request('settings/save', body),
@@ -1722,8 +1747,30 @@ window.__ModuleLoader__.load({
       const [direction, setDirection] = useState('')
       const [busy, setBusy] = useState('')
       const [error, setError] = useState('')
+      const [openId, setOpenId] = useState(null)
+      const [detail, setDetail] = useState(null)
+      const [detailBusy, setDetailBusy] = useState('')
+      const detailToken = useRef(0)
       const PAGE = 30
 
+      const closeDetail = () => {
+        detailToken.current++
+        setOpenId(null); setDetail(null); setDetailBusy('')
+      }
+      const showDetail = async row => {
+        if (openId === row.id) { closeDetail(); return }
+        const token = ++detailToken.current
+        setOpenId(row.id); setDetail(null); setDetailBusy(row.id); setError('')
+        try {
+          const result = await api.messageDetail({ id: row.id })
+          if (token === detailToken.current) setDetail(result)
+        } catch (e) {
+          if (token !== detailToken.current) return
+          setOpenId(null); setError(e.message)
+        } finally {
+          if (token === detailToken.current) setDetailBusy('')
+        }
+      }
       const load = async ({ append = false, q = query, dir = direction, from = null } = {}) => {
         setBusy(append ? 'more' : 'search'); setError('')
         try {
@@ -1739,6 +1786,7 @@ window.__ModuleLoader__.load({
           setTotal(page.total)
           setHasMore(page.hasMore)
           setCursor(page.nextBefore)
+          if (!append) closeDetail()
         } catch (e) { setError(e.message) } finally { setBusy('') }
       }
       const search = e => { e?.preventDefault?.(); load({ q: query, dir: direction }) }
@@ -1750,10 +1798,45 @@ window.__ModuleLoader__.load({
           await api.deleteMessage({ id: row.id })
           setRows(prev => prev.filter(x => x.id !== row.id))
           setTotal(n => Math.max(0, n - 1))
+          if (openId === row.id) closeDetail()
           onChanged?.()
         } catch (e) { setError(e.message) } finally { setBusy('') }
       }
       const filtered = Boolean(query.trim()) || Boolean(direction)
+      let detailView = null
+      if (openId) {
+        const legacyReply = detail?.bodySource === 'reply_draft'
+        const missingNote = detail && !detail.bodySource
+          ? t(detail.bodyOmittedReason === 'deleted_task' ? 'detailDeletedTask' : 'detailUnavailable')
+          : ''
+        detailView = h('div', { className: 'dm-message-detail', 'data-message-detail': openId },
+          h('div', { className: 'dm-row dm-between' },
+            h('strong', null, t('messageDetailTitle')),
+            h(Button, { kind: 'ghost', onClick: closeDetail }, t('hideMessage'))),
+          !detail
+            ? h('p', { className: 'dm-help' }, detailBusy === openId ? t('loading') : '')
+            : h('div', { className: 'dm-stack' },
+              h('dl', { className: 'dm-detail-meta' },
+                h('div', null,
+                  h('dt', null, t(detail.direction === 'in' ? 'detailFrom' : 'detailTo')),
+                  h('dd', null, detail.direction === 'in' && detail.peerName ? `${detail.peerName} · ${detail.peer}` : detail.peer)),
+                detail.cc ? h('div', null, h('dt', null, t('detailCc')), h('dd', null, detail.cc)) : null,
+                h('div', null, h('dt', null, t('detailSubject')), h('dd', null, detail.subject || t('noSubject'))),
+                h('div', null, h('dt', null, t('detailTime')), h('dd', null, fmtTime(detail.at)))),
+              detail.bodySource
+                ? h('pre', { className: 'dm-inbox-body' }, detail.body || '(空)')
+                : h('p', { className: 'dm-help' }, missingNote),
+              legacyReply ? h('p', { className: 'dm-help' }, t('detailLegacyReply')) : null,
+              detail.direction === 'in' && detail.bodyNote
+                ? h('p', { className: 'dm-help' }, t(`decodeNote_${detail.bodyNote}`))
+                : null,
+              detail.attachments?.length
+                ? h('div', { className: 'dm-stack' },
+                  h('div', { className: 'dm-chips' }, detail.attachments.map((a, i) =>
+                    h('span', { className: 'dm-chip', key: `${a.filename}-${i}` }, a.size ? `${a.filename} · ${fmtSize(a.size)}` : a.filename))),
+                  h('p', { className: 'dm-help' }, t('detailAttachmentsNote')))
+                : null))
+      }
       return h('div', { className: 'dm-stack' },
         h(ErrorNote, { error, onClose: () => setError('') }),
         h(Card, { title: t('recentTitle') },
@@ -1772,14 +1855,21 @@ window.__ModuleLoader__.load({
           h('p', { className: 'dm-help' }, filtered
             ? t('recentShown').replace('{shown}', rows.length).replace('{total}', total)
             : t('recentCount').replace('{n}', total)),
+          detailView,
           rows.length === 0
             ? h('div', { className: 'dm-empty' }, filtered ? t('recentNoMatch') : t('recentEmpty'))
             : h('div', { className: 'dm-list' }, rows.map(row => h('div', { className: 'dm-list-row', key: row.id },
-              h('div', { className: 'dm-list-main' },
+              h('button', {
+                type: 'button', className: 'dm-list-main dm-list-open',
+                title: openId === row.id ? t('hideMessage') : t('viewMessage'),
+                'aria-expanded': openId === row.id,
+                onClick: () => showDetail(row),
+              },
                 h('strong', null, `${row.direction === 'in' ? '←' : '→'} ${row.peerName ? `${row.peerName} · ` : ''}${row.peer}`),
                 h('span', { className: 'dm-muted' }, `${row.subject || t('noSubject')} · ${fmtTime(row.at)}`)),
               h('div', { className: 'dm-badges' },
                 h(Badge, { tone: row.direction === 'in' ? 'info' : 'good' }, row.direction === 'in' ? t('dirIn') : t('dirOut')),
+                h(Button, { kind: 'ghost', disabled: detailBusy !== '', onClick: () => showDetail(row) }, openId === row.id ? t('hideMessage') : t('viewMessage')),
                 h(Button, { kind: 'ghost', disabled: busy === row.id, onClick: () => remove(row) }, t('deleteRecord')))))),
           hasMore
             ? h('div', { className: 'dm-row' },
@@ -2422,6 +2512,7 @@ window.__ModuleLoader__.load({
     module.exports.AssistantSettings = AssistantSettings
     module.exports.RulesCard = RulesCard
     module.exports.Inbox = Inbox
+    module.exports.RecentEmails = RecentEmails
     module.exports.apiFactory = apiFactory
     module.exports.CampaignPanel = CampaignPanel
     module.exports.DotmailPanelDot = DotmailPanelDot
@@ -2476,7 +2567,7 @@ window.__ModuleLoader__.load({
 .dm-page input:not([type=checkbox]):not([type=radio]),.dm-page select,.dm-page textarea{box-sizing:border-box;width:100%;font:inherit;font-size:13.5px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:9px;padding:8px 10px}
 .dm-page textarea{resize:vertical;line-height:1.55;font-family:inherit}
 .dm-page input[type=checkbox],.dm-page input[type=radio]{accent-color:var(--dsw-alias-brand-primary);margin:0 6px 0 0}
-.dm-page input:focus-visible,.dm-page select:focus-visible,.dm-page textarea:focus-visible,.dm-btn:focus-visible,.dm-tab:focus-visible,.dm-list-row:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dm-page input:focus-visible,.dm-page select:focus-visible,.dm-page textarea:focus-visible,.dm-btn:focus-visible,.dm-tab:focus-visible,.dm-list-row:focus-visible,.dm-list-open:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px;border-radius:6px}
 .dm-grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
 .dm-grid3{display:grid;grid-template-columns:2fr 1fr 1fr;gap:0 14px}
 @media (max-width:700px){.dm-grid2,.dm-grid3{grid-template-columns:1fr}}
@@ -2492,6 +2583,8 @@ window.__ModuleLoader__.load({
 .dm-list-row{appearance:none;font:inherit;text-align:left;display:flex;justify-content:space-between;gap:12px;align-items:center;padding:11px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background-color:var(--dsw-alias-bg-layer-2);background-image:linear-gradient(var(--dsw-alias-bg-layer-2),var(--dsw-alias-bg-layer-2));color:inherit;cursor:default;width:100%}
 .dm-list-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dm-list-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dm-list-open{appearance:none;background:none;border:none;padding:0;text-align:left;color:inherit;font:inherit;cursor:pointer}
+.dm-list-open:hover strong{text-decoration:underline;text-underline-offset:2px}
 .dm-list-main strong{font-weight:600;font-size:13.5px}
 .dm-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .dm-badge{display:inline-flex;align-items:center;border-radius:999px;padding:2px 9px;font-size:11.5px;font-weight:550;line-height:1.6;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);white-space:nowrap}
@@ -2564,6 +2657,12 @@ window.__ModuleLoader__.load({
 .dm-page .dm-preview-wrap .dm-preview{margin-top:10px}
 .dm-page .dm-compose-foot{display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--dsw-alias-border-l1);margin-top:18px;padding-top:16px}
 .dm-page .dm-row-end{justify-content:flex-end}
+.dm-page .dm-message-detail{display:flex;flex-direction:column;gap:10px;margin:4px 0 14px;padding:14px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-2);min-width:0}
+.dm-page .dm-detail-meta{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 12px;font-size:12.5px}
+.dm-page .dm-detail-meta>div{display:contents}
+.dm-page .dm-detail-meta dt{color:var(--dsw-alias-label-caption)}
+.dm-page .dm-detail-meta dd{margin:0;color:var(--dsw-alias-label-primary);white-space:pre-wrap;overflow-wrap:anywhere}
+.dm-page .dm-message-detail .dm-inbox-body{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);max-height:360px}
 .dm-page .dm-inbox{display:grid;grid-template-columns:290px minmax(0,1fr);gap:0;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;overflow:hidden;min-height:520px;background:var(--dsw-alias-bg-layer-1)}
 .dm-page .dm-inbox-list{border-right:1px solid var(--dsw-alias-border-l1);display:flex;flex-direction:column;min-width:0}
 .dm-page .dm-inbox-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);font-size:13px}

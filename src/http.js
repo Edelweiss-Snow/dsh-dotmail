@@ -10,7 +10,7 @@ const MUTATING = new Set(['POST'])
 const SAFE_METHODS = new Set(['GET', 'HEAD'])
 
 function failForStatus(code, fallback) {
-  if (['CAMPAIGN_NOT_FOUND', 'REPLY_NOT_FOUND', 'ACCOUNT_NOT_FOUND', 'NO_REPLY', 'TASK_NOT_FOUND'].includes(code)) return 404
+  if (['CAMPAIGN_NOT_FOUND', 'REPLY_NOT_FOUND', 'ACCOUNT_NOT_FOUND', 'NO_REPLY', 'TASK_NOT_FOUND', 'MESSAGE_NOT_FOUND'].includes(code)) return 404
   if (['ACCOUNT_IN_USE', 'ACCOUNT_ID_CONFLICT', 'ACCOUNT_MANAGED_BY_CONFIG', 'APPROVAL_STALE', 'STALE_STATE',
     'CAMPAIGN_CANCELLED', 'CAMPAIGN_LIMIT', 'SUPPRESSED', 'ACCOUNT_UNAVAILABLE'].includes(code)) return 409
   if (code === 'USER_REQUIRED') return 403
@@ -290,6 +290,12 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
           ...(body.beforeId === undefined ? {} : { beforeId: body.beforeId }),
           ...(body.limit === undefined ? {} : { limit: Number(body.limit) }),
         }))
+      }
+      if (route === 'messages/detail') {
+        if (typeof engine.readMessage !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Message content is not available')
+        if (typeof body.id !== 'string' || !body.id.trim()) fail('INVALID_INPUT', 'id is required')
+        // Read-only: viewing an old row must not send, mark read or delete.
+        return sendOk(res, await engine.readMessage({ id: body.id }))
       }
       if (route === 'tasks/draft') {
         if (typeof engine.setTaskDraftOnly !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Draft-only mode is not available')
