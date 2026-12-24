@@ -365,3 +365,32 @@ test('the sidebar dot renders nothing when the inbox is empty and one non-intera
   assert.match(rail, /dm-dot-rail/)
   assert.doesNotMatch(rail, />2</, 'the rail shows a point, not a number')
 })
+
+test('solid buttons and the unread badge read the theme\'s paired foreground, never a fixed white', () => {
+  // The host themes --dsw-alias-brand-primary as near-black in light and
+  // near-white in dark. Writing color:#fff next to it makes the dark theme a
+  // white-on-white button. The paired label tokens flip with the fill:
+  // label-primary-foreground is dark on light fills and light on dark fills
+  // (the built-in primary and red buttons, and the numeric badge); label-on-color
+  // is fixed white and is only for a permanently coloured fill.
+  const { styles } = loadClientBundle()
+  const css = styles[0].stylesheets['client.css'].text()
+  const rule = selector => {
+    const start = css.indexOf(selector + '{')
+    assert.ok(start >= 0, `missing rule ${selector}`)
+    return css.slice(start, css.indexOf('}', start) + 1)
+  }
+  const primary = rule('.dm-btn-primary')
+  assert.match(primary, /background:var\(--dsw-alias-button-primary-fill,var\(--dsw-alias-brand-primary\)\)/)
+  assert.match(primary, /color:var\(--dsw-alias-label-primary-foreground,#fff\)/)
+  assert.doesNotMatch(primary, /color:#fff\b/)
+  assert.doesNotMatch(rule('.dm-btn-primary:hover:not(:disabled)'), /filter:brightness/)
+  assert.match(rule('.dm-btn-primary:hover:not(:disabled)'), /background:var\(--dsw-alias-button-primary-hover,var\(--dsw-alias-brand-primary\)\)/)
+  for (const selector of ['.dm-btn-danger', '.dm-dot-mark']) {
+    const text = rule(selector)
+    assert.match(text, /color:var\(--dsw-alias-label-primary-foreground,#fff\)/, `${selector} must flip its text with the theme`)
+    assert.doesNotMatch(text, /color:#fff\b/)
+  }
+  // No plugin rule may pin solid-control text to opaque white again.
+  assert.doesNotMatch(css, /color:#fff(?:fff)?\b/i)
+})
