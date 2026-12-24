@@ -298,8 +298,8 @@ test('compose has no approval-mode picker: every send is one letter at a time', 
     root.render(React.createElement(Compose, { api, t: key => key, state, onCreated: () => {} }))
   })
 
-  // There is no approval-mode picker any more: batch approval was removed, so
-  // the screen states the rule instead of offering a switch.
+  // Per-message compose has no approval-mode picker: bulk send lives in its
+  // own panel tab (batch-ui.test.js), so this screen just states its rule.
   assert.equal(document.querySelectorAll('.dm-seg-item').length, 0, 'no mode switch is offered')
   assert.match(document.querySelector('.dm-mode-note').textContent, /逐封|modePerMessage/)
   assert.equal(created.length, 0, 'rendering the compose screen created nothing')

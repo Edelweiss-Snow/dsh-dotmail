@@ -94,18 +94,27 @@ function migrateReplyMode(value, permissionMode, fallback = 'manual') {
   return fallback
 }
 
+const APPROVAL_MODES = new Set(['per_message', 'batch'])
+// Only campaigns created with the explicit bulk-send policy after this mode
+// was reintroduced carry `batchSending`. Leftover campaign rows with an old
+// stored `batch` policy fall back to per-message: an upgrade must never start
+// auto-delivering old approvals that 0.7.5 treated as inert.
+const campaignApprovalMode = campaign =>
+  campaign.policy?.approvalMode === 'batch' && campaign.batchSending === true ? 'batch' : 'per_message'
+
 function normalizePolicy(input) {
   if (input === undefined || input === null) input = {}
   if (typeof input !== 'object' || Array.isArray(input)) fail('INVALID_POLICY', 'policy must be an object')
-  // `approvalMode` is still accepted so a caller written against 0.5.x does
-  // not crash, but per_message is the only value: one approval covers exactly
-  // one letter. `batch` was removed on request - see migrateApprovalMode.
+  // per_message (the default) asks a human for each draft. batch exists for
+  // the web panel's bulk-send entry only: one human click approves every draft
+  // in that campaign against the digest of the whole manifest. The model can
+  // create a batch campaign, but it still cannot approve it.
   const allowed = new Set(['approvalMode', 'dailyLimit', 'maxPerRun', 'minSpacingMs', 'ccOwner'])
   for (const key of Object.keys(input)) {
     if (!allowed.has(key)) fail('INVALID_POLICY', `Unknown policy field: ${key}`)
   }
   const policy = {
-    approvalMode: 'per_message',
+    approvalMode: input.approvalMode ?? 'per_message',
     dailyLimit: input.dailyLimit ?? 20,
     maxPerRun: input.maxPerRun ?? 5,
     minSpacingMs: input.minSpacingMs ?? 30000,
@@ -118,8 +127,8 @@ function normalizePolicy(input) {
   if (typeof input.ccOwner !== 'undefined' && typeof input.ccOwner !== 'boolean') {
     fail('INVALID_POLICY', 'ccOwner must be true or false')
   }
-  if (input.approvalMode !== undefined && input.approvalMode !== null && input.approvalMode !== 'per_message') {
-    fail('INVALID_POLICY', 'approvalMode must be per_message: one approval covers one letter, and there is no batch mode')
+  if (!APPROVAL_MODES.has(policy.approvalMode)) {
+    fail('INVALID_POLICY', 'approvalMode must be per_message or batch')
   }
   for (const [key, min, max] of [['dailyLimit', 1, 500], ['maxPerRun', 1, 50], ['minSpacingMs', 0, 86400000]]) {
     if (!Number.isInteger(policy[key]) || policy[key] < min || policy[key] > max) {
@@ -257,9 +266,8 @@ export class DotmailEngine {
    * history, and `recipient_replied`/`recipient_bounced` already exist as
    * cancel reasons for the same rows.
    *
-   * `approvalMode: 'batch'` is gone too. The policy is pinned to per_message on
-   * read rather than rewritten on disk, so a downgrade does not silently
-   * re-enable batch approvals; nothing else reads the stored field.
+   * `approvalMode: 'batch'` is valid again for the explicit bulk-send entry;
+   * campaigns without a policy or with an unknown value read as per_message.
    */
   #migrateCampaigns() {
     let changed = false
@@ -616,9 +624,7 @@ export class DotmailEngine {
       name: campaign.name,
       accountId: campaign.accountId,
       status: this.#status(campaign),
-      // A campaign stored by 0.6.0 or earlier may still carry `batch`; it is
-      // reported as what actually happens now, not what was once configured.
-      approvalMode: 'per_message',
+      approvalMode: campaignApprovalMode(campaign),
       policy: campaign.policy,
       attachments: (campaign.attachments ?? []).map(attachmentView),
       counts,
@@ -820,6 +826,7 @@ export class DotmailEngine {
       this.#state.campaigns[id] = {
         id, name, accountId, subject, body, policy, attachments: claimed, createdAt: new Date(now).toISOString(),
         updatedAt: new Date(now).toISOString(), cancelled: false, messages: [], approvals: [],
+        ...(policy.approvalMode === 'batch' ? { batchSending: true } : {}),
       }
       for (const a of claimed) delete this.#state.uploads[a.id]
       this.#state.audit.at(-1).campaignId = id
@@ -904,13 +911,13 @@ export class DotmailEngine {
   }
 
   /**
-   * Exactly one draft is ever offered for approval, and it is the oldest one:
-   * responses may not jump ahead of an unapproved draft.
+   * Which drafts the next human approval may cover.
    *
-   * There is no batch approval, by design. One click approving four letters means the
-   * click covers a digest rather than the words on screen, and the whole
-   * guarantee of this plugin is that a human read what leaves. Approving four
-   * invitations takes four clicks, which is the cheaper mistake.
+   * `per_message` offers exactly one draft, the oldest one: responses may not
+   * jump ahead of an unapproved draft. `batch` (the web panel's bulk-send
+   * entry) offers every pending draft at once; the digest binds all of them
+   * and any edit invalidates the whole approval. Nothing waits behind a letter
+   * already approved or in flight in either mode.
    */
   #nextApprovalManifest(campaign) {
     if (campaign.messages.some(m => ['approved', 'retryable', 'sending'].includes(m.status))) return []
@@ -919,7 +926,7 @@ export class DotmailEngine {
     const ordered = campaign.messages
       .filter(m => m.status === 'draft' && m.kind !== 'followup')
       .sort((a, b) => a.seq - b.seq)
-    return ordered.slice(0, 1)
+    return campaignApprovalMode(campaign) === 'batch' ? ordered : ordered.slice(0, 1)
   }
 
   #approvalManifest(campaign) {
@@ -933,7 +940,7 @@ export class DotmailEngine {
     return sha256(canonicalJson({
       campaignId: campaign.id, accountId: campaign.accountId,
       sender: { email: sender.email, name: sender.name ?? '' },
-      approvalMode: 'per_message', policy: campaign.policy, messages: manifest,
+      approvalMode: campaignApprovalMode(campaign), policy: campaign.policy, messages: manifest,
       // Bind the exact bytes a human reviewed: name, size and SHA-256. Without
       // this an approved draft could be sent with a different file attached.
       attachments: (campaign.attachments ?? []).map(a => ({ filename: a.filename, size: a.size, sha256: a.sha256 })),
@@ -973,7 +980,10 @@ export class DotmailEngine {
     }
   }
 
-  /** Build a digest a human approves. Scope=next offers exactly one draft: there is no batch. */
+  /**
+   * Build a digest a human approves. per_message offers the next single draft;
+   * batch offers every pending draft in the campaign as one manifest.
+   */
   async buildApprovalTicket({ campaignId }) {
     return this.#serial(async () => {
       const campaign = this.#campaign(campaignId)
@@ -983,7 +993,7 @@ export class DotmailEngine {
       const account = await this.#account(campaign.accountId)
       if (manifest.length === 0) {
         return {
-          campaignId, empty: true, count: 0, mode: 'per_message',
+          campaignId, empty: true, count: 0, mode: campaignApprovalMode(campaign),
           remainingDrafts: drafts.length,
           reason: campaign.messages.some(m => ['approved', 'retryable', 'sending'].includes(m.status))
             ? 'A message is already in flight. Run the campaign before approving the next draft.'
@@ -992,7 +1002,7 @@ export class DotmailEngine {
       }
       const digest = this.#approvalDigest(campaign, manifest, account)
       return {
-        campaignId, empty: false, digest, count: manifest.length, mode: 'per_message',
+        campaignId, empty: false, digest, count: manifest.length, mode: campaignApprovalMode(campaign),
         from: account.email, fromName: account.name ?? '',
         attachments: (campaign.attachments ?? []).map(attachmentView),
         remainingDrafts: drafts.length - manifest.length,
@@ -1306,6 +1316,45 @@ export class DotmailEngine {
       result.nextAllowedAt = new Date(pacing.lastAttemptAt + minSpacingMs).toISOString()
     }
     return result
+  }
+
+  /**
+   * Background pass for the web panel's bulk-send mode. Only campaigns whose
+   * policy is `batch` are advanced, so an ordinary per-message campaign waits
+   * for an explicit send even after its drafts were approved one by one.
+   *
+   * The same pacing, quota, pause and retry rules as `run` apply: this just
+   * keeps a bulk send moving after the one human click that approved it. A
+   * pass with nothing due returns without writing state.
+   */
+  async pumpBatchDeliveries() {
+    return this.#serial(async () => {
+      const now = this.clock()
+      const outcomes = []
+      for (const campaign of Object.values(this.#state.campaigns)) {
+        if (campaign.cancelled || campaignApprovalMode(campaign) !== 'batch') continue
+        if (this.isAccountPaused(campaign.accountId)) continue
+        const messages = campaign.messages ?? []
+        const interrupted = messages.some(m => m.status === 'sending')
+        const exhausted = messages.some(m => m.status === 'retryable' && m.attempts >= MAX_RETRIES)
+        const due = messages.some(m =>
+          (m.status === 'approved' && m.dueAt !== null && m.dueAt <= now) ||
+          (m.status === 'retryable' && m.attempts < MAX_RETRIES && (m.nextAttemptAt ?? 0) <= now))
+        if (!interrupted && !exhausted && !due) continue
+        const account = await this.resolvAccountOrNull(campaign.accountId)
+        if (!account) continue
+        if (!interrupted && !exhausted) {
+          const dayKey = `${campaign.accountId}:${isoDay(now)}`
+          const dailyLimit = Math.min(campaign.policy.dailyLimit, account.limits?.dailyLimit ?? 20)
+          if ((this.#state.counters[dayKey] ?? 0) >= dailyLimit) continue
+          const pacing = this.#state.pacing[campaign.accountId]
+          const minSpacingMs = Math.max(campaign.policy.minSpacingMs, account.limits?.minSpacingMs ?? 30000)
+          if (pacing?.lastAttemptAt != null && now - pacing.lastAttemptAt < minSpacingMs) continue
+        }
+        outcomes.push(await this.#runCampaign(campaign))
+      }
+      return { campaigns: outcomes, sent: outcomes.reduce((n, o) => n + o.sent.length, 0) }
+    })
   }
 
   async resolvAccountOrNull(id) {

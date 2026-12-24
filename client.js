@@ -24,13 +24,14 @@ window.__ModuleLoader__.load({
     const zh = {
       panel: 'Dotmail',
       title: 'Dotmail 邮件助手',
-      subtitle: '先看稿、再勾选、才发信。一次批准只放一封。',
+      subtitle: '单发逐封确认，批量群发一次确认。',
       loading: '正在读取…',
       refresh: '刷新',
       syncInbox: '立刻检查',
       lastCheck: '上次检查',
       tabOverview: '概览',
       tabCompose: '写新邮件',
+      tabBatch: '批量群发',
       tabInbox: '收件箱',
       tabRecent: '最近邮件',
       unreadDot: '有新邮件',
@@ -108,9 +109,13 @@ window.__ModuleLoader__.load({
       creating: '正在生成…',
       approvalTitle: '发送确认',
       approvalHelp: '下面展示的就是将被发出的完整邮件。请逐封核对收件人、主题和正文。',
+      batchApprovalTitle: '本批发送确认',
+      batchApprovalHelp: '下面是将要按名单发出的草稿。这一次确认会批准本批所有待批准的草稿并开始发送；发送仍按每日上限和间隔进行。',
       mustReview: '我已核对以上完整内容，并确认这些收件人同意接收。',
       approveSend: '批准并立即发送',
       approveOnly: '仅批准，稍后发送',
+      approveBatchSend: '批准本批并开始发送',
+      approveBatchOnly: '仅批准本批，稍后发送',
       reject: '不批准',
       sending: '正在发送…',
       approved: '已批准',
@@ -354,12 +359,25 @@ window.__ModuleLoader__.load({
       decodeNote_empty_body: '这封信没有可读的正文文字（可能是空信或只含无法显示的内容）。助手不会对空白正文自动回信；仍可手动写回信。',
       modePerMessageHint: '每封单独批准',
       attachApprovedNote: '以下附件会一起发出；批准即锁定这些文件当前的内容。',
+      batchHead: '批量群发',
+      sendBatch: '批量发送',
+      sendingBatch: '正在发送…',
+      batchModeHint: '填一次模板和名单，点一下发送：名单里每人各收一封，不再逐封批准。发送前会检查变量，重复、已退订或阻止名单里的地址会跳过；仍按邮箱的每日上限和发送间隔发送。',
+      batchStarted: '批量群发已开始：已批准 {approved} 封，{accepted} 封已提交服务器。其余会按每日上限和发送间隔自动继续；可以取消这次发信，或在「邮箱设置」里暂停该邮箱。',
+      batchSkipped: '已跳过 {n} 人（{details}）。',
+      batchNoneAdded: '没有可发送的收件人',
+      skippedDuplicate: '重复地址',
+      skippedSuppressed: '已退订或阻止',
+      skippedOwn: '发件邮箱自己',
+      skippedAlready: '已在本批',
+      skippedOther: '其他原因',
+      batchRunningHint: '批量群发正在按名单逐封发送，会按邮箱的每日上限和间隔自动继续，进度定时刷新。可以取消这次发信，或在「邮箱设置」里暂停该邮箱。',
     }
     const en = {
-      panel: 'Dotmail', title: 'Dotmail', subtitle: 'Review the exact drafts, tick to confirm, then send.',
+      panel: 'Dotmail', title: 'Dotmail', subtitle: 'Approve single sends one by one, or a whole bulk send in one click.',
       loading: 'Loading…', refresh: 'Refresh', syncInbox: 'Check now',
       lastCheck: 'Last checked',
-      tabOverview: 'Overview', tabCompose: 'Compose', tabInbox: 'Inbox', tabRecent: 'Recent', tabAccounts: 'Mailbox',
+      tabOverview: 'Overview', tabCompose: 'Compose', tabBatch: 'Bulk send', tabInbox: 'Inbox', tabRecent: 'Recent', tabAccounts: 'Mailbox',
       unreadDot: 'New mail',
       draftFirstLabel: 'Let the assistant draft new replies instead of auto-sending (you can still send one yourself)',
       memoryLabel: 'See earlier mail in this same thread when replying',
@@ -407,9 +425,12 @@ window.__ModuleLoader__.load({
       recipientsLabel: 'Recipients', recipientsHelp: 'One per line: email, name, key=value',
       recipientExample: 'alice@example.com, Alice, venue=Moss', pareRecipients: 'Parsed recipients',
       createDrafts: 'Create personalised drafts', creating: 'Creating…', approvalTitle: 'Send confirmation',
+      batchApprovalTitle: 'Batch send confirmation',
+      batchApprovalHelp: 'These are the drafts queued from the list. This one confirmation approves every pending draft in the batch and starts sending; the daily limit and send spacing still apply.',
       approvalHelp: 'These are the exact emails. Check recipient, subject and body.',
       mustReview: 'I reviewed every draft above and these recipients agreed to be contacted.',
       approveSend: 'Approve and send now', approveOnly: 'Approve only', reject: 'Reject', sending: 'Sending…',
+      approveBatchSend: 'Approve batch and start sending', approveBatchOnly: 'Approve this batch only',
       approved: 'Approved', sent: 'Sent', failed: 'Failed', uncertain: 'Uncertain', pending: 'Needs approval', draft: 'Draft',
       notReviewed: 'Expand and review every draft first.', sendResult: 'Result', noCampaigns: 'No sends yet.',
       openCampaign: 'Open', cancelCampaign: 'Cancel this send', messages: 'Messages',
@@ -607,6 +628,19 @@ window.__ModuleLoader__.load({
       decodeNote_empty_body: 'This mail has no readable body text (empty, or only content that cannot be shown). The assistant will not auto-reply to it; you can still write a reply yourself.',
       modePerMessageHint: 'approve each message',
       attachApprovedNote: 'These files are sent along; approving locks their current contents.',
+      batchHead: 'Bulk send',
+      sendBatch: 'Send batch',
+      sendingBatch: 'Sending…',
+      batchModeHint: 'Write one template and paste the list, then click once: everyone on it gets their own email, with no per-message approval. Variables are checked first, and duplicates plus unsubscribed or blocked addresses are skipped. The account\'s daily limit and send spacing still apply.',
+      batchStarted: 'Bulk send started: {approved} approved, {accepted} accepted by the server. The rest continues automatically within the daily limit and send spacing; cancel this send or pause the mailbox in Mailbox settings at any time.',
+      batchSkipped: 'Skipped {n} ({details}).',
+      batchNoneAdded: 'No recipients can be sent to',
+      skippedDuplicate: 'duplicate',
+      skippedSuppressed: 'unsubscribed or blocked',
+      skippedOwn: 'own mailbox',
+      skippedAlready: 'already in batch',
+      skippedOther: 'other reason',
+      batchRunningHint: 'Bulk send is working through the list, continuing automatically within the mailbox\'s daily limit and send spacing. Progress refreshes on its own; cancel this send or pause the mailbox in Mailbox settings any time.',
     }
 
     function apiFactory(t) {
@@ -640,6 +674,7 @@ window.__ModuleLoader__.load({
         testAccount: body => request('accounts/test', body),
         deleteAccount: body => request('accounts/delete', body),
         createCampaign: body => request('campaigns/create', body),
+        batchSend: body => request('campaigns/batch-send', body),
         detail: body => request('campaigns/detail', body),
         ticket: body => request('campaigns/ticket', body),
         approve: body => request('campaigns/approve', body),
@@ -670,6 +705,26 @@ window.__ModuleLoader__.load({
     }
 
     // ---------- small view helpers ----------
+    // Engine skip reasons are stable identifiers; show a short human summary.
+    function skippedSummary(t, skipped) {
+      const counts = new Map()
+      for (const item of skipped ?? []) {
+        const reason = item?.reason ?? 'other'
+        counts.set(reason, (counts.get(reason) ?? 0) + 1)
+      }
+      const labels = {
+        duplicate_in_request: 'skippedDuplicate',
+        already_in_campaign: 'skippedAlready',
+        suppressed: 'skippedSuppressed',
+        own_account: 'skippedOwn',
+      }
+      return [...counts.entries()]
+        .map(([reason, n]) => `${labels[reason] ? t(labels[reason]) : t('skippedOther')} ${n}`)
+        .join('；')
+    }
+    function fillText(template, values) {
+      return String(template ?? '').replace(/\{(\w+)\}/g, (match, key) => Object.hasOwn(values, key) ? String(values[key]) : match)
+    }
     const STATUS_TONE = {
       draft: 'warn', approved: 'info', sent: 'good', failed: 'bad', uncertain: 'bad', held: 'warn',
       cancelled: 'muted', retryable: 'warn', sending: 'info', new: 'info', drafted: 'muted',
@@ -1023,8 +1078,9 @@ window.__ModuleLoader__.load({
       }
       if (!ticket) return h('div', { className: 'dm-muted' }, t('loading'))
       if (ticket.empty) return h('div', { className: 'dm-muted' }, ticket.reason || t('emptyDrafts'))
-      return h(Card, { title: t('approvalTitle'), tone: 'focus' },
-        h('p', { className: 'dm-help' }, t('approvalHelp')),
+      const batchTicket = ticket.mode === 'batch'
+      return h(Card, { title: t(batchTicket ? 'batchApprovalTitle' : 'approvalTitle'), tone: 'focus' },
+        h('p', { className: 'dm-help' }, t(batchTicket ? 'batchApprovalHelp' : 'approvalHelp')),
         h(ErrorNote, { error }),
         h('div', { className: 'dm-drafts' }, ticket.preview.map((draft, index) =>
           h('article', { className: 'dm-draft', key: `${draft.subject}-${index}` },
@@ -1049,8 +1105,8 @@ window.__ModuleLoader__.load({
           h('span', null, t('mustReview'))),
         h('div', { className: 'dm-row' },
           h(Button, { kind: 'danger', disabled: !reviewed || Boolean(busy), onClick: () => approve(true) },
-            busy === 'send' ? t('sending') : t('approveSend')),
-          h(Button, { disabled: !reviewed || Boolean(busy), onClick: () => approve(false) }, t('approveOnly')),
+            busy === 'send' ? t('sending') : t(batchTicket ? 'approveBatchSend' : 'approveSend')),
+          h(Button, { disabled: !reviewed || Boolean(busy), onClick: () => approve(false) }, t(batchTicket ? 'approveBatchOnly' : 'approveOnly')),
           h(Button, { kind: 'ghost', disabled: Boolean(busy), onClick: reject }, t('reject'))))
     }
 
@@ -1174,7 +1230,7 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'dm-list' }, rows)))
     }
 
-    function CampaignPanel({ api, t, campaignId, close, onChanged }) {
+    function CampaignPanel({ api, t, campaignId, close, onChanged, notice }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState('')
       const [result, setResult] = useState(null)
@@ -1183,22 +1239,43 @@ window.__ModuleLoader__.load({
         try { setData(await api.detail({ campaignId })) } catch (e) { setError(e.message) }
       }, [api, campaignId])
       useEffect(() => { load() }, [load])
+      // A bulk send keeps moving in the background; keep its progress visible
+      // while this panel is open. Per-message campaigns still wait for clicks.
+      const batchActive = data?.campaign?.approvalMode === 'batch' && data?.campaign?.status === 'active'
+      useEffect(() => {
+        if (!batchActive) return
+        const timer = setInterval(() => { load() }, 2500)
+        return () => clearInterval(timer)
+      }, [batchActive, load])
       if (error && !data) return h('div', null, h(ErrorNote, { error }), h(Button, { onClick: load }, t('refresh')))
       if (!data) return h('div', { className: 'dm-muted' }, t('loading'))
       const campaign = data.campaign
+      const batch = campaign.approvalMode === 'batch'
+      const noticeCount = notice?.approved ?? notice?.added?.length ?? 0
+      const batchNotice = notice && noticeCount > 0
+        ? h('div', { className: 'dm-note dm-note-good' },
+          fillText(t('batchStarted'), { approved: noticeCount, accepted: notice.run?.sent?.length ?? 0 }),
+          notice.skipped?.length ? ` ${fillText(t('batchSkipped'), { n: notice.skipped.length, details: skippedSummary(t, notice.skipped) })}` : '',
+          notice.runError ? ` (${notice.runError})` : '')
+        : null
       return h('div', { className: 'dm-stack' },
         h('div', { className: 'dm-row dm-between' },
           h('div', null, h('h2', { className: 'dm-h2' }, campaign.name),
             h('div', { className: 'dm-muted' }, `${campaign.accountId} · ${statusText(t, campaign.status)}`)),
           h(Button, { kind: 'ghost', onClick: close }, t('close'))),
         h(ErrorNote, { error }),
+        batchNotice,
         campaign.status === 'cancelled'
           ? h('div', { className: 'dm-note dm-note-warn' }, '这次发信已取消。')
-          : h(ApprovalBlock, {
-            api, t, campaignId,
-            onDone: async (out) => { setResult(out); await load(); onChanged?.() },
-            onError: e => setError(e.message),
-          }),
+          : batch && campaign.pendingDrafts === 0
+            ? (campaign.status === 'active'
+              ? h('div', { className: 'dm-note' }, t('batchRunningHint'))
+              : null)
+            : h(ApprovalBlock, {
+              api, t, campaignId,
+              onDone: async (out) => { setResult(out); await load(); onChanged?.() },
+              onError: e => setError(e.message),
+            }),
         result ? h('div', { className: 'dm-note dm-note-good' },
           t('sendResult'),
           result.sent ? `: ${result.sent.length} 封已提交服务器` : '',
@@ -1277,7 +1354,7 @@ window.__ModuleLoader__.load({
       })
     }
 
-    function Compose({ api, t, state, onCreated }) {
+    function Compose({ api, t, state, onCreated, batch = false }) {
       const accounts = (state?.accounts ?? []).filter(a => a.ready)
       const [form, setForm] = useState({
         accountId: accounts[0]?.id ?? '', name: '', subject: '', body: '',
@@ -1381,21 +1458,37 @@ window.__ModuleLoader__.load({
         }
         setBusy('create')
         try {
-          const policy = { approvalMode: 'per_message' }
-          const created = await api.createCampaign({
+          const common = {
             accountId: form.accountId, name: form.name || form.subject || 'Dotmail',
-            subject: form.subject, body: form.body, recipients, policy,
+            subject: form.subject, body: form.body, recipients,
             ...(form.attachments.length ? { attachmentIds: form.attachments.map(a => a.id) } : {}),
-          })
-          onCreated?.(created.campaignId)
+          }
+          if (batch) {
+            // One click is the whole batch's approval: the route creates the
+            // drafts, approves them against their single digest and starts
+            // sending within the account's limits. No per-message step.
+            const result = await api.batchSend({ ...common, policy: { approvalMode: 'batch' } })
+            if (!result?.added?.length) {
+              const detail = skippedSummary(t, result?.skipped)
+              setError(detail ? `${t('batchNoneAdded')}（${detail}）` : t('batchNoneAdded'))
+              return
+            }
+            onCreated?.(result.campaignId, result)
+          } else {
+            const policy = { approvalMode: 'per_message' }
+            const created = await api.createCampaign({ ...common, policy })
+            onCreated?.(created.campaignId)
+          }
         } catch (e) { setError(e.message) } finally { setBusy('') }
       }
 
       return h('div', { className: 'dm-mail' },
         h('div', { className: 'dm-mail-head' },
-          h('span', { className: 'dm-mail-title' }, t('composeHead')),
+          h('span', { className: 'dm-mail-title' }, t(batch ? 'batchHead' : 'composeHead')),
           h(Button, { kind: 'primary', disabled: Boolean(busy), onClick: submit },
-            busy === 'create' ? t('creating') : t('createDrafts'))),
+            busy === 'create'
+              ? t(batch ? 'sendingBatch' : 'creating')
+              : t(batch ? 'sendBatch' : 'createDrafts'))),
         h(ErrorNote, { error }),
 
         h('div', { className: 'dm-env' },
@@ -1514,10 +1607,10 @@ window.__ModuleLoader__.load({
           : null,
 
         h('div', { className: 'dm-compose-foot' },
-          // One approval covers one letter. There is no batch switch and no
-          // follow-up: both were removed because they let a single click stand
-          // for letters nobody read.
-          h('p', { className: 'dm-mode-note dm-help' }, t('modePerMessageHint'))))
+          // Per-message compose still asks for each letter separately. The
+          // separate bulk-send entry above is one click for the whole list,
+          // and the engine only allows that for a campaign created as batch.
+          h('p', { className: 'dm-mode-note dm-help' }, t(batch ? 'batchModeHint' : 'modePerMessageHint'))))
     }
 
     const TASK_STATUS = { new: '未读', read: '已读', ignored: '已忽略', replied: '已回复', drafted: '待发送' }
@@ -2084,6 +2177,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('')
       const [busy, setBusy] = useState('')
       const [campaignId, setCampaignId] = useState(null)
+      const [batchNotice, setBatchNotice] = useState(null)
       const [editing, setEditing] = useState(null)
       const [addingAccount, setAddingAccount] = useState(false)
       // The add-mailbox button used to look dead whenever the form was already
@@ -2129,9 +2223,9 @@ window.__ModuleLoader__.load({
         try { await api.sync({}); await refresh() } catch (e) { setError(e.message) } finally { setBusy('') }
       }
 
-      const openCampaign = (id) => { setCampaignId(id); setTab('campaign') }
+      const openCampaign = (id) => { setBatchNotice(null); setCampaignId(id); setTab('campaign') }
       const tabs = [
-        ['overview', t('tabOverview')], ['compose', t('tabCompose')], ['inbox', t('tabInbox')], ['recent', t('tabRecent')], ['accounts', t('tabAccounts')],
+        ['overview', t('tabOverview')], ['compose', t('tabCompose')], ['batch', t('tabBatch')], ['inbox', t('tabInbox')], ['recent', t('tabRecent')], ['accounts', t('tabAccounts')],
       ]
       return h('div', { className: 'dm-page' },
         h('header', { className: 'dm-head' },
@@ -2148,7 +2242,7 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button', key: id,
             className: `dm-tab${tab === id ? ' is-active' : ''}`,
-            onClick: () => { setTab(id); setCampaignId(null) },
+            onClick: () => { setTab(id); setCampaignId(null); setBatchNotice(null) },
           }, label))),
         h(ErrorNote, { error, onClose: () => setError('') }),
         !state && busy === 'load' ? h('div', { className: 'dm-muted' }, t('loading')) : null,
@@ -2160,8 +2254,8 @@ window.__ModuleLoader__.load({
         state && tab === 'overview' ? h(Overview, { api, t, state, openCampaign, onChanged: refresh }) : null,
         state && tab === 'campaign' && campaignId
           ? h(CampaignPanel, {
-            api, t, campaignId,
-            close: () => { setCampaignId(null); setTab('overview') },
+            api, t, campaignId, notice: batchNotice,
+            close: () => { setCampaignId(null); setBatchNotice(null); setTab('overview') },
             onChanged: refresh,
           })
           : null,
@@ -2170,6 +2264,17 @@ window.__ModuleLoader__.load({
           : null,
         state && tab === 'compose'
           ? h(Compose, { api, t, state, onCreated: async (id) => { await refresh(); openCampaign(id) } })
+          : null,
+        state && tab === 'batch'
+          ? h(Compose, {
+            api, t, state, batch: true,
+            onCreated: async (id, result) => {
+              await refresh()
+              setBatchNotice(result ?? null)
+              setCampaignId(id)
+              setTab('campaign')
+            },
+          })
           : null,
         state && tab === 'inbox'
           ? h(Inbox, { api, t, state, onError: setError, onChanged: refresh })

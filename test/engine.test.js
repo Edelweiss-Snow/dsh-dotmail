@@ -44,17 +44,18 @@ test('approval is bound to the exact content; changing draft invalidates digest;
   assert.equal(m.smtp.sent[0].body, msg.body)
 })
 
-test('there is no batch approval: each approval covers exactly one draft, and the rest wait their turn', async () => {
+test('per-message mode: each approval covers exactly one draft, and the rest wait their turn', async () => {
   const m = makeEngine()
   const recipients = Array.from({ length: 3 }, (_, i) => ({ email: `p${i}@example.test`, name: `P${i}`, variables: { venue: 'Moss' } }))
   const c = await campaignWithRecipients(m.engine, recipients, { maxPerRun: 2, minSpacingMs: 0 })
+  assert.equal(c.approvalMode, 'per_message', 'per-message is still the default')
   const ticket = await m.engine.buildApprovalTicket({ campaignId: c.id })
   assert.equal(ticket.count, 1, 'one letter per approval')
+  assert.equal(ticket.mode, 'per_message')
   assert.equal(ticket.preview.length, 1)
   assert.equal(ticket.remainingDrafts, 2)
-  // A batch policy from an older version cannot bring the mode back.
   await assert.rejects(
-    () => m.engine.createCampaign({ accountId: 'test', name: 'x', subject: 's', body: 'b', policy: { approvalMode: 'batch' } }),
+    () => m.engine.createCampaign({ accountId: 'test', name: 'x', subject: 's', body: 'b', policy: { approvalMode: 'everyone' } }),
     /approvalMode/,
   )
   const r = await m.engine.recordApproval({ campaignId: c.id, digest: ticket.digest, approved: true })

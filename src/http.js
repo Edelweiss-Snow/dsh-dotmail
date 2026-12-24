@@ -355,6 +355,59 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
           throw error
         }
       }
+      if (route === 'campaigns/batch-send') {
+        if (!Array.isArray(body.recipients) || body.recipients.length === 0) fail('INVALID_INPUT', 'At least one recipient is required')
+        if (body.policy !== undefined && (typeof body.policy !== 'object' || body.policy === null || Array.isArray(body.policy))) {
+          fail('INVALID_POLICY', 'policy must be an object')
+        }
+        // This route only exists for the human bulk-send button: the click is
+        // the one approval for the whole list. approvalMode is forced here so
+        // nothing calling it can accidentally create a per-message campaign
+        // that is then silently approved as a batch.
+        const input = {
+          accountId: body.accountId, name: body.name, subject: body.subject, body: body.body,
+          policy: { ...(body.policy ?? {}), approvalMode: 'batch' },
+        }
+        if (body.attachmentIds !== undefined) {
+          if (!Array.isArray(body.attachmentIds) || body.attachmentIds.some(id => typeof id !== 'string' || !id)) {
+            fail('INVALID_ATTACHMENT', 'attachmentIds must be an array of upload ids')
+          }
+          input.attachmentIds = body.attachmentIds
+        }
+        const campaign = await engine.createCampaign(input)
+        let approved = false
+        try {
+          const added = await engine.addRecipients({ campaignId: campaign.id, recipients: body.recipients })
+          if (added.added.length === 0) {
+            // Everyone was skipped (for example all are suppressed). Do not
+            // leave a live empty campaign or approve anything.
+            await engine.cancelCampaign({ campaignId: campaign.id })
+            return sendOk(res, { campaignId: campaign.id, added: [], skipped: added.skipped, cancelled: true, approved: 0, run: null })
+          }
+          const ticket = await engine.buildApprovalTicket({ campaignId: campaign.id })
+          if (ticket.empty) fail('APPROVAL_STALE', ticket.reason || 'No drafts are waiting for approval.')
+          const approval = await engine.recordApproval({
+            campaignId: campaign.id, digest: ticket.digest, approved: true, approver: 'human-dotmail-ui-batch',
+          })
+          approved = true
+          // Try to deliver the first due message now. Anything left continues
+          // in the plugin's batch pump under the same pacing/quota rules. If
+          // this immediate attempt throws, approval is already recorded and
+          // the pump will retry, so report it without pretending nothing began.
+          let run = null
+          let runError
+          try { run = await engine.run({ campaignId: campaign.id }) } catch (error) { runError = oneLine(error?.message ?? error).slice(0, 300) }
+          return sendOk(res, {
+            campaignId: campaign.id, added: added.added, skipped: added.skipped,
+            approved: approval.approved, run, ...(runError ? { runError } : {}),
+          })
+        } catch (error) {
+          if (!approved) {
+            try { await engine.cancelCampaign({ campaignId: campaign.id }) } catch { /* keep the original error */ }
+          }
+          throw error
+        }
+      }
       if (route === 'campaigns/detail' || route === 'campaigns/ticket') {
         if (typeof body.campaignId !== 'string' || !body.campaignId) fail('INVALID_INPUT', 'campaignId is required')
         if (route === 'campaigns/ticket') return sendOk(res, await engine.buildApprovalTicket({ campaignId: body.campaignId }))

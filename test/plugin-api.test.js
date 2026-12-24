@@ -145,3 +145,44 @@ test('config fails closed for duplicate ids, plaintext non-loopback and malforme
   // DSH/mock host receives the account config; limits are stored with the
   // account, not from model-controlled campaign params.
 })
+
+test('batch approval covers every draft with its own label; a batch label cannot approve a per-message ticket', async () => {
+  const { tools } = mount()
+  const exec = { agent: { session: { header: { cwd: tempDir() } } }, signal: new AbortController().signal }
+  const created = JSON.parse(await tools.dotmail_create_campaign.execute({
+    accountId: 'work', name: 'Bulk dinner', subject: 'Hi {{name}}', body: 'Table at {{venue}} for {{name}}.',
+    policy: { approvalMode: 'batch' },
+  }, exec))
+  const added = JSON.parse(await tools.dotmail_add_recipients.execute({ campaignId: created.id, recipients: [
+    { email: 'alice@example.test', name: 'Alice', variables: { venue: 'Moss' } },
+    { email: 'bob@example.test', name: 'Bob', variables: { venue: 'Cedar' } },
+  ] }, exec))
+  assert.equal(added.status, 'needs_approval')
+  assert.equal(added.pendingDrafts, 2)
+
+  answers.push({ answers: [{ id: 'approval', selected: ['批准本批 / Approve batch'] }] })
+  const approved = JSON.parse(await tools.dotmail_request_approval.execute({ campaignId: created.id }, exec))
+  assert.equal(approved.approvalGranted, true)
+  assert.equal(approved.approvedNow, 2, 'the one batch click approved both drafts against the same ticket')
+  const question = approvalCalls[0].questions[0]
+  assert.match(question.question, /2 封/)
+  assert.equal(question.intent.approve, '批准本批 / Approve batch')
+  assert.deepEqual(question.options.map(option => option.label), ['批准本批 / Approve batch', '暂不发送 / Reject'])
+  assert.match(question.detail, /Alice[\s\S]*Moss/)
+  assert.match(question.detail, /Bob[\s\S]*Cedar/)
+  assert.equal(JSON.parse(await tools.dotmail_cancel_campaign.execute({ campaignId: created.id }, exec)).status, 'cancelled')
+
+  // The per-message question offers only "Approve"; a batch-labelled answer
+  // returned out of context is not treated as that different consent.
+  const single = JSON.parse(await tools.dotmail_create_campaign.execute({
+    accountId: 'work', name: 'Single dinner', subject: 'Hi {{name}}', body: 'Table at {{venue}}.',
+  }, exec))
+  await tools.dotmail_add_recipients.execute({ campaignId: single.id, recipients: [
+    { email: 'carol@example.test', name: 'Carol', variables: { venue: 'Cedar' } },
+  ] }, exec)
+  answers.push({ answers: [{ id: 'approval', selected: ['批准本批 / Approve batch'] }] })
+  const wrongLabel = JSON.parse(await tools.dotmail_request_approval.execute({ campaignId: single.id }, exec))
+  assert.notEqual(wrongLabel.approvalGranted, true)
+  const after = JSON.parse(await tools.dotmail_get_campaign.execute({ campaignId: single.id }, exec))
+  assert.equal(after.counts.approved ?? 0, 0, 'nothing was approved by the wrong-mode label')
+})

@@ -124,10 +124,10 @@ export async function coverWithRule(engine, senders = [], extra = {}) {
 }
 
 /**
- * Approve every draft in a campaign, one letter at a time. There is no batch
- * approval: the engine offers one draft per ticket and refuses to offer the
- * next while an approval is still in flight, so the queue is drained
- * iteratively rather than in a single loop.
+ * Helper for per-message campaigns: the engine offers one draft per ticket
+ * and refuses to offer the next while an approval is still in flight.
+ * Batch-mode campaigns are covered separately: one approval digest covers
+ * every pending draft (see test/batch-send.test.js).
  */
 export async function approveAll(engine, id, { limit = 50 } = {}) {
   const tickets = []
