@@ -28,9 +28,10 @@ const OptionalAddress = z.object({
   requireTls: z.boolean().description('Defaults to true for non-secure IMAP ports.'),
 }).description('Optional IMAP mailbox. Fill host and port, and set secure:false explicitly for a non-TLS port. Adding IMAP is optional.')
 const AccountLimits = z.object({
-  dailyLimit: z.natural().min(1).max(500).default(20),
-  minSpacingMs: z.natural().max(86400000).default(30000),
-}).description('Account-wide hard limits shared by every campaign and process run on this account. A campaign may set lower values, never higher ones.')
+  dailyLimit: z.natural().min(1).max(1000000).default(20000),
+  minSpacingMs: z.natural().max(86400000).default(0),
+  concurrency: z.natural().min(1).max(64).default(16),
+}).description('Account-wide sending limits. There is no small per-run ceiling: bulk campaigns send in concurrent waves within these limits. A campaign may set stricter values, never looser ones.')
 const Account = z.object({
   id: z.string().required(), email: z.string().required(), name: z.string(),
   login: z.string(), passwordRef: z.string().required(),
@@ -84,11 +85,13 @@ function accountReady(raw) {
     throw new DotmailError('BAD_ACCOUNT_CONFIG', `${id}: plaintext SMTP is only allowed on loopback for local testing`)
   }
   const limits = {
-    dailyLimit: raw.limits?.dailyLimit ?? 20,
-    minSpacingMs: raw.limits?.minSpacingMs ?? 30000,
+    dailyLimit: raw.limits?.dailyLimit ?? 20000,
+    minSpacingMs: raw.limits?.minSpacingMs ?? 0,
+    concurrency: raw.limits?.concurrency ?? 16,
   }
-  if (!Number.isInteger(limits.dailyLimit) || limits.dailyLimit < 1 || limits.dailyLimit > 500) throw new DotmailError('BAD_ACCOUNT_CONFIG', `${id}: limits.dailyLimit must be an integer from 1 to 500`)
+  if (!Number.isInteger(limits.dailyLimit) || limits.dailyLimit < 1 || limits.dailyLimit > 1000000) throw new DotmailError('BAD_ACCOUNT_CONFIG', `${id}: limits.dailyLimit must be an integer from 1 to 1000000`)
   if (!Number.isInteger(limits.minSpacingMs) || limits.minSpacingMs < 0 || limits.minSpacingMs > 86400000) throw new DotmailError('BAD_ACCOUNT_CONFIG', `${id}: limits.minSpacingMs must be an integer from 0 to 86400000`)
+  if (!Number.isInteger(limits.concurrency) || limits.concurrency < 1 || limits.concurrency > 64) throw new DotmailError('BAD_ACCOUNT_CONFIG', `${id}: limits.concurrency must be an integer from 1 to 64`)
   // An unsubscribe address is displayed to every recipient, so it must be a
   // real mailbox and never something with whitespace or a line break in it.
   let unsubscribeMailbox
@@ -119,8 +122,8 @@ function approvalQuestion(ticket) {
     `#${i + 1} / ${ticket.count} • ${p.kind}\nFrom: ${ticket.from}\nTo: ${p.to}\nSubject: ${p.subject}\n\n${p.body}`)
     .join('\n\n────────\n\n')
   const extra = []
-  if (ticket.preview.length > shown.length) {
-    extra.push(`仅列出前 ${shown.length} 封预览，另有 ${ticket.preview.length - shown.length} 封按同一模板与名单逐人生成；批准覆盖全部 ${ticket.count} 封。 Preview shows the first ${shown.length}; this approval covers all ${ticket.count} drafts.`)
+  if ((ticket.previewTotal ?? ticket.preview.length) > shown.length) {
+    extra.push(`仅列出前 ${shown.length} 封预览，另有 ${ticket.count - shown.length} 封按同一模板与名单逐人生成；批准覆盖全部 ${ticket.count} 封。 Preview shows the first ${shown.length}; this approval covers all ${ticket.count} drafts.`)
   }
   if (ticket.remainingDrafts > 0) {
     extra.push(`本批确认后还有 ${ticket.remainingDrafts} 封草稿等待另行确认。 This approval does not cover the remaining ${ticket.remainingDrafts} draft(s).`)
@@ -193,8 +196,9 @@ export function apply(ctx, config) {
     if (typeof ctx.get === 'function') { try { return ctx.get(id) } catch { /* fall through */ } }
     return ctx[id]
   }
+  const smtp = new SmtpTransport()
   const engine = new DotmailEngine({
-    store, smtp: new SmtpTransport(), inbox: new ImapInbox(), resolveAccount,
+    store, smtp, inbox: new ImapInbox(), resolveAccount,
     accountsList: accounts.map(a => a.id), clock: () => Date.now(), uiAccounts, attachments: attachmentStore,
     composer: createComposer({
       // Both services are optional: a profile without a model still records
@@ -269,10 +273,11 @@ export function apply(ctx, config) {
     kind: 'prefix', path: '/api/dotmail', auth: 'required',
     handler: createDotmailHttpHandler({ engine, configuredAccountIds: accounts.map(a => a.id) }),
   }), 'dsh-dotmail: authenticated HTTP API')
-  // Bulk-send campaigns approved by the human's click keep going within the
-  // stored daily limit and spacing. This pump cannot approve anything and
-  // ignores per-message campaigns.
+  // Bulk-send campaigns approved by the human's click keep going in bounded
+  // concurrent waves within the stored limits. This pump cannot approve
+  // anything and ignores per-message campaigns.
   ctx.effect(() => startBatchPump(engine), 'dsh-dotmail: batch send pump')
+  ctx.effect(() => () => smtp.close(), 'dsh-dotmail: close SMTP pool')
   // Mail is pushed, not polled: the plugin holds an IMAP IDLE connection per
   // assistant mailbox and reads as soon as the server announces new mail, the
   // way a desktop mail client does. A slow safety poll covers a server that

@@ -59,11 +59,13 @@ export function normalizeUiAccount(input) {
   }
   const rawLimits = input.limits ?? {}
   if (typeof rawLimits !== 'object' || Array.isArray(rawLimits)) fail('BAD_ACCOUNT_CONFIG', 'limits must be an object')
-  const dailyLimit = rawLimits.dailyLimit === undefined ? 20 : Number(rawLimits.dailyLimit)
-  const minSpacingMs = rawLimits.minSpacingMs === undefined ? 30000 : Number(rawLimits.minSpacingMs)
-  if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 500) fail('BAD_ACCOUNT_CONFIG', 'dailyLimit must be an integer from 1 to 500')
+  const dailyLimit = rawLimits.dailyLimit === undefined ? 20000 : Number(rawLimits.dailyLimit)
+  const minSpacingMs = rawLimits.minSpacingMs === undefined ? 0 : Number(rawLimits.minSpacingMs)
+  const concurrency = rawLimits.concurrency === undefined ? 16 : Number(rawLimits.concurrency)
+  if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 1000000) fail('BAD_ACCOUNT_CONFIG', 'dailyLimit must be an integer from 1 to 1000000')
   if (!Number.isInteger(minSpacingMs) || minSpacingMs < 0 || minSpacingMs > 86400000) fail('BAD_ACCOUNT_CONFIG', 'minSpacingMs must be an integer from 0 to 86400000')
-  return { id, email, name, login, passwordRef: uiCredentialRef(id), smtp, imap, limits: { dailyLimit, minSpacingMs } }
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 64) fail('BAD_ACCOUNT_CONFIG', 'concurrency must be an integer from 1 to 64')
+  return { id, email, name, login, passwordRef: uiCredentialRef(id), smtp, imap, limits: { dailyLimit, minSpacingMs, concurrency } }
 }
 
 export function assertPassword(password, required) {

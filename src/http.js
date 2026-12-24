@@ -6,6 +6,11 @@ const BODY_LIMIT = 512 * 1024
 // One attachment payload arrives base64-encoded, so allow for the 10 MB file
 // limit plus encoding overhead. Everything else keeps the small default.
 const UPLOAD_BODY_LIMIT = 16 * 1024 * 1024
+// Large authorized lists arrive as one JSON batch. This is still far below
+// the campaign message guard, and only campaign creation/batch-send routes
+// receive the larger allowance.
+const CAMPAIGN_BODY_LIMIT = 32 * 1024 * 1024
+const CAMPAIGN_ROUTES = new Set(['campaigns/create', 'campaigns/batch-send'])
 const MUTATING = new Set(['POST'])
 const SAFE_METHODS = new Set(['GET', 'HEAD'])
 
@@ -161,7 +166,8 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         }
         return sendOk(res, data)
       }
-      const body = await readJson(req, route === 'attachments/upload' ? UPLOAD_BODY_LIMIT : BODY_LIMIT)
+      const body = await readJson(req, route === 'attachments/upload' ? UPLOAD_BODY_LIMIT
+        : CAMPAIGN_ROUTES.has(route) ? CAMPAIGN_BODY_LIMIT : BODY_LIMIT)
       if (route === 'unread/seen') {
         if (typeof engine.markTasksSeen !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Unread tracking is not available')
         if (body.accountId !== undefined && (typeof body.accountId !== 'string' || !body.accountId)) {

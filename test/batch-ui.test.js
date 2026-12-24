@@ -130,7 +130,7 @@ test('Bulk send tab opens the batch composer, submits once, then shows progress 
     tabBatch: '批量群发', batchHead: '批量群发', sendBatch: '批量发送', sendingBatch: '正在发送…',
     batchStarted: '批量群发已开始：已批准 {approved} 封，{accepted} 封已提交服务器。',
     batchSkipped: '已跳过 {n} 人（{details}）。', skippedSuppressed: '已退订或阻止',
-    batchRunningHint: '批量群发正在按名单逐封发送，会按邮箱的每日上限和间隔自动继续。',
+    batchRunningHint: '批量群发正在并行发送整份名单，不设每轮封数上限，会按并发数和账号上限自动继续。',
   }
   const t = key => dict[key] ?? key
   const result = {
@@ -179,7 +179,7 @@ test('Bulk send tab opens the batch composer, submits once, then shows progress 
     assert.match(notice, /已提交服务器/, notice)
     assert.match(notice, /已跳过 1 人/, notice)
     assert.match(notice, /已退订或阻止/, notice)
-    assert.match(document.querySelector('.dm-note:not(.dm-note-good)')?.textContent ?? '', /批量群发正在按名单逐封发送/)
+    assert.match(document.querySelector('.dm-note:not(.dm-note-good)')?.textContent ?? '', /批量群发正在并行发送整份名单/)
     assert.equal(document.querySelector('input[type=checkbox]'), null, 'an already-approved bulk send needs no further checkbox')
     assert.equal([...document.querySelectorAll('button')].some(button => ['approveSend', 'approveBatchSend'].includes(button.textContent)), false)
     assert.deepEqual(detailCalls, [{ campaignId: 'cmp_batch' }])

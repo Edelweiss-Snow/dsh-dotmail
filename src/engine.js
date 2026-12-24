@@ -9,6 +9,14 @@ import { extractText } from './extract.js'
 
 const MESSAGE_LIMIT = 20000
 const MAX_RETRIES = 3
+// Storage/input guards, not sending quotas. A normal bulk campaign can hold a
+// large list and the engine deliberately has no small "messages per run" cap.
+const MAX_RECIPIENTS_PER_CALL = 20_000
+const MAX_CAMPAIGN_MESSAGES = 100_000
+const DEFAULT_DAILY_LIMIT = 20_000
+const DEFAULT_MIN_SPACING_MS = 0
+const DEFAULT_SEND_CONCURRENCY = 16
+const MAX_SEND_CONCURRENCY = 64
 // Unlike Dotmail, nothing is stamped on a letter by default. An owner may
 // choose their own closing note; it is opt-in and added literally after the
 // reply or rendered campaign body, so neither the model nor template
@@ -124,9 +132,12 @@ function normalizePolicy(input) {
   }
   const policy = {
     approvalMode: input.approvalMode ?? 'per_message',
-    dailyLimit: input.dailyLimit ?? 20,
-    maxPerRun: input.maxPerRun ?? 5,
-    minSpacingMs: input.minSpacingMs ?? 30000,
+    // null means inherit the account's configured ceiling. Campaign values can
+    // tighten it, never raise it. maxPerRun is a retired-by-default override
+    // retained only for old stored campaigns and explicit legacy callers.
+    dailyLimit: input.dailyLimit ?? null,
+    maxPerRun: input.maxPerRun ?? null,
+    minSpacingMs: input.minSpacingMs ?? null,
     // Outreach goes to many people at once, so a copy for the owner is opt-in
     // per campaign: a four-person invitation batch would otherwise fill the
     // owner's inbox with copies of letters they already approved and can see
@@ -139,7 +150,8 @@ function normalizePolicy(input) {
   if (!APPROVAL_MODES.has(policy.approvalMode)) {
     fail('INVALID_POLICY', 'approvalMode must be per_message or batch')
   }
-  for (const [key, min, max] of [['dailyLimit', 1, 500], ['maxPerRun', 1, 50], ['minSpacingMs', 0, 86400000]]) {
+  for (const [key, min, max, nullable] of [['dailyLimit', 1, 1_000_000, true], ['maxPerRun', 1, 1_000_000, true], ['minSpacingMs', 0, 86400000, true]]) {
+    if (nullable && policy[key] === null) continue
     if (!Number.isInteger(policy[key]) || policy[key] < min || policy[key] > max) {
       fail('INVALID_POLICY', `${key} must be an integer from ${min} to ${max}`)
     }
@@ -251,8 +263,13 @@ export class DotmailEngine {
     this.composer = composer
     this.logger = logger
     this.queue = Promise.resolve()
+    // Sent-folder copies are best effort and must not consume a bulk SMTP
+    // worker slot (each IMAP append opens its own session). Keep them in a
+    // separate trail after the SMTP handoff; failures are still audited.
+    this.sentCopyQueue = Promise.resolve()
     // Rows written by earlier versions are brought to the current shape before
     // anything reads them, so no code path has to remember the old formats.
+    this.#migrateUiLimits()
     this.#migrateCampaigns()
   }
 
@@ -319,6 +336,31 @@ export class DotmailEngine {
     const account = await this.resolveAccount(accountId)
     if (!account) fail('ACCOUNT_UNAVAILABLE', `Email account "${accountId}" is not configured or enabled`)
     return account
+  }
+
+  /**
+   * The old panel defaults capped an account at 20 sends per UTC day with a
+   * 30-second gap. They were protective defaults, not provider limits, and
+   * made a 5000-person batch take days. Move untouched old defaults to the
+   * bulk-capable pacing once; explicitly customised accounts are left alone.
+   */
+  #migrateUiLimits() {
+    let changed = false
+    for (const account of Object.values(this.#state.uiAccounts ?? {})) {
+      const limits = account.limits
+      if (!limits || typeof limits !== 'object') continue
+      const untouchedOldDefaults = limits.dailyLimit === 20 && limits.minSpacingMs === 30000
+        && limits.concurrency === undefined
+      if (!untouchedOldDefaults && limits.concurrency !== undefined) continue
+      account.limits = {
+        dailyLimit: untouchedOldDefaults ? DEFAULT_DAILY_LIMIT : limits.dailyLimit ?? DEFAULT_DAILY_LIMIT,
+        minSpacingMs: untouchedOldDefaults ? DEFAULT_MIN_SPACING_MS : limits.minSpacingMs ?? DEFAULT_MIN_SPACING_MS,
+        concurrency: limits.concurrency ?? DEFAULT_SEND_CONCURRENCY,
+      }
+      this.#audit('account_limits_migrated', { accountId: account.id })
+      changed = true
+    }
+    if (changed) this.#commit()
   }
 
   /**
@@ -662,7 +704,11 @@ export class DotmailEngine {
         const a = await this.#account(id)
         out.push({ id, email: a.email, name: a.name ?? '', smtp: Boolean(a.smtp?.host), imap: Boolean(a.imap?.host), ready: Boolean(a.password),
           paused: this.isAccountPaused(id), role: this.accountRole(id),
-          limits: { dailyLimit: a.limits?.dailyLimit ?? 20, minSpacingMs: a.limits?.minSpacingMs ?? 30000 } })
+          limits: {
+            dailyLimit: a.limits?.dailyLimit ?? DEFAULT_DAILY_LIMIT,
+            minSpacingMs: a.limits?.minSpacingMs ?? DEFAULT_MIN_SPACING_MS,
+            concurrency: a.limits?.concurrency ?? DEFAULT_SEND_CONCURRENCY,
+          } })
       } catch {
         out.push({ id, ready: false })
       }
@@ -860,10 +906,10 @@ export class DotmailEngine {
     return this.#serial(async () => {
       const campaign = this.#campaign(campaignId)
       if (campaign.cancelled) fail('CAMPAIGN_CANCELLED', 'Cannot add recipients to a cancelled campaign')
-      if (!Array.isArray(recipients) || recipients.length === 0 || recipients.length > 500) {
-        fail('INVALID_INPUT', 'recipients must contain 1 to 500 entries')
+      if (!Array.isArray(recipients) || recipients.length === 0 || recipients.length > MAX_RECIPIENTS_PER_CALL) {
+        fail('INVALID_INPUT', `recipients must contain 1 to ${MAX_RECIPIENTS_PER_CALL} entries`)
       }
-      if (campaign.messages.length + recipients.length > 2000) fail('CAMPAIGN_LIMIT', 'A campaign holds at most 2000 messages')
+      if (campaign.messages.length + recipients.length > MAX_CAMPAIGN_MESSAGES) fail('CAMPAIGN_LIMIT', `A campaign holds at most ${MAX_CAMPAIGN_MESSAGES} messages`)
       const account = await this.#account(campaign.accountId)
       const settings = this.assistantFor(campaign.accountId)
       const domain = account.email.split('@')[1]
@@ -1030,7 +1076,10 @@ export class DotmailEngine {
         from: account.email, fromName: account.name ?? '',
         attachments: (campaign.attachments ?? []).map(attachmentView),
         remainingDrafts: drafts.length - manifest.length,
-        preview: manifest.map(m => ({ kind: m.kind, to: m.to, subject: m.subject, body: m.body })),
+        // The digest still covers every draft. The card/API sample stays small
+        // so a 5000-person list does not ship 5000 full bodies to every render.
+        previewTotal: manifest.length,
+        preview: manifest.slice(0, 20).map(m => ({ kind: m.kind, to: m.to, subject: m.subject, body: m.body })),
       }
     })
   }
@@ -1203,21 +1252,93 @@ export class DotmailEngine {
     const pacing = this.#state.pacing[campaign.accountId]
     // Account-wide caps are the outer bound. Campaign policy can tighten,
     // never loosen, so another campaign cannot buy back quota or spacing.
-    const accountDailyLimit = account.limits?.dailyLimit ?? 20
-    const accountMinSpacingMs = account.limits?.minSpacingMs ?? 30000
-    const dailyLimit = Math.min(campaign.policy.dailyLimit, accountDailyLimit)
-    const minSpacingMs = Math.max(campaign.policy.minSpacingMs, accountMinSpacingMs)
-    let sentThisRun = 0
-    const workingRecipients = new Set(Object.values(this.#state.replyJobs).filter(j => j.status === 'new').map(j => `${this.#state.campaigns[j.campaignId]?.accountId}:${j.recipientEmail}`))
+    const accountDailyLimit = account.limits?.dailyLimit ?? DEFAULT_DAILY_LIMIT
+    const accountMinSpacingMs = account.limits?.minSpacingMs ?? DEFAULT_MIN_SPACING_MS
+    const dailyLimit = campaign.policy.dailyLimit === null || campaign.policy.dailyLimit === undefined
+      ? accountDailyLimit : Math.min(campaign.policy.dailyLimit, accountDailyLimit)
+    const minSpacingMs = Math.max(campaign.policy.minSpacingMs ?? accountMinSpacingMs, accountMinSpacingMs)
+    const perRunLimit = campaign.policy.maxPerRun ?? Infinity
+    const concurrency = Math.max(1, Math.min(
+      Number.isInteger(account.limits?.concurrency) ? account.limits.concurrency : DEFAULT_SEND_CONCURRENCY,
+      MAX_SEND_CONCURRENCY,
+    ))
     const due = campaign.messages.filter(m => {
       if (m.status === 'approved') return m.dueAt !== null && m.dueAt <= now
       if (m.status === 'retryable') return m.attempts < MAX_RETRIES && (m.nextAttemptAt ?? 0) <= now
       return false
     }).sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.createdAt - b.createdAt)
 
+    // Bulk path: reserve one bounded wave, persist every reservation once before
+    // any SMTP handoff, then deliver the wave concurrently. The wave is a
+    // scheduling unit, never a campaign quota: the background pump immediately
+    // starts the next wave while approved mail remains. This keeps cancel,
+    // pause and progress reads responsive even for thousands of recipients.
+    if (minSpacingMs === 0 && concurrency > 1 && perRunLimit > 1) {
+      const attempts = []
+      let attemptedThisRun = 0
+      let hitPerRun = false
+      let hitDaily = false
+      let dirty = false
+      for (const m of due) {
+        if (attempts.length >= concurrency) break
+        if (attemptedThisRun >= perRunLimit) { hitPerRun = true; break }
+        if (this.#isSuppressed(campaign.accountId, m.email)) {
+          m.status = 'cancelled'; m.cancelReason = 'suppressed'; result.cancelled.push(m.id); dirty = true; continue
+        }
+        if (m.approvedFrom !== normalizeAccountEmail(account.email) || m.approvedFromName !== (account.name ?? '')) {
+          m.status = 'cancelled'; m.cancelReason = 'sender_changed'; result.cancelled.push(m.id)
+          this.#audit('send_cancelled_sender_changed', { campaignId: campaign.id, messageId: m.id })
+          dirty = true; continue
+        }
+        if (this.#state.counters[dayKey] >= dailyLimit) {
+          hitDaily = true
+          const midnight = new Date(now); midnight.setUTCHours(24, 0, 0, 0)
+          result.nextAllowedAt = midnight.toISOString()
+          break
+        }
+        let outgoing
+        try {
+          outgoing = (campaign.attachments ?? []).map(meta => ({
+            filename: meta.filename,
+            path: this.#requireAttachmentStore().verify(meta),
+          }))
+        } catch (error) {
+          m.status = 'failed'
+          m.lastError = `${error?.code ?? 'ATTACHMENT_ERROR'}: ${oneLine(error?.message ?? 'attachment problem').slice(0, 300)}`
+          this.#audit('send_blocked_attachment', { campaignId: campaign.id, messageId: m.id, code: String(error?.code ?? 'ATTACHMENT_ERROR') })
+          result.failed.push({ id: m.id, to: m.email, reason: m.lastError, attempts: m.attempts, attachmentBlocked: true })
+          dirty = true; continue
+        }
+        m.status = 'sending'; m.attempts += 1; m.lastAttemptAt = now
+        delete m.nextAttemptAt; delete m.lastError
+        this.#state.counters[dayKey] += 1
+        pacing.lastAttemptAt = now
+        this.#audit('send_attempt', { campaignId: campaign.id, messageId: m.id, kind: m.kind, recipient: m.email, attempt: m.attempts })
+        attempts.push({ m, outgoing })
+        attemptedThisRun += 1
+        dirty = true
+      }
+      if (hitPerRun) result.stoppedReason = 'max_per_run'
+      else if (hitDaily) result.stoppedReason = 'daily_limit'
+      if (attempts.length > 0 || dirty) {
+        campaign.updatedAt = new Date(this.clock()).toISOString()
+        this.#commit()
+      }
+      if (attempts.length > 0) {
+        await Promise.all(attempts.map(({ m, outgoing }) => this.#sendCampaignAttempt(campaign, account, m, outgoing, result, true)))
+        campaign.updatedAt = new Date(this.clock()).toISOString()
+        this.#commit()
+      }
+      result.deferred = campaign.messages.filter(m => ['approved', 'retryable'].includes(m.status)).length
+      result.pendingDrafts = campaign.messages.filter(m => m.status === 'draft').length
+      result.campaignStatus = this.#status(campaign)
+      return result
+    }
+
+    let sentThisRun = 0
     for (const m of due) {
       const currentNow = this.clock()
-      if (sentThisRun >= campaign.policy.maxPerRun) { result.stoppedReason = 'max_per_run'; break }
+      if (sentThisRun >= perRunLimit) { result.stoppedReason = 'max_per_run'; break }
       if (this.#isSuppressed(campaign.accountId, m.email)) {
         m.status = 'cancelled'; m.cancelReason = 'suppressed'; result.cancelled.push(m.id); this.#commit(); continue
       }
@@ -1256,82 +1377,7 @@ export class DotmailEngine {
       pacing.lastAttemptAt = currentNow
       this.#audit('send_attempt', { campaignId: campaign.id, messageId: m.id, kind: m.kind, recipient: m.email, attempt: m.attempts })
       this.#commit()
-      try {
-        // "Cc me on everything the assistant sends" was only honoured on
-        // replies, so outreach left the owner with no record in their own
-        // mailbox. The same setting now covers campaigns.
-        const ownerCopy = this.#ownerCopyFor(campaign, account, m.email)
-        const unsubscribe = this.#unsubscribeHeader(campaign.accountId, account)
-        const info = await this.smtp.send({
-          account, password: account.password,
-          message: {
-            to: m.email, subject: m.subject, body: m.body, messageId: m.messageId,
-            inReplyTo: m.inReplyTo ?? null, references: m.references ?? [], campaignId: campaign.id,
-            attachments: outgoing,
-            ...(ownerCopy.length ? { cc: ownerCopy } : {}),
-            ...(unsubscribe ? { listUnsubscribe: unsubscribe } : {}),
-          },
-        })
-        const accepted = addressList(info?.accepted)
-        const rejected = addressList(info?.rejected)
-        // Confirm the intended recipient only when nothing was rejected and
-        // every accepted address is one we meant to reach. A relay that adds a
-        // recipient is never confirmation; a server that omits the owner's cc
-        // from its reply is not a reason to doubt the delivery itself.
-        const expected = [m.email, ...ownerCopy]
-        const cleanAcceptance = isAccepted(accepted, m.email)
-          && rejected.length === 0
-          && accepted.every(address => expected.some(x => x.toLowerCase() === address.toLowerCase()))
-        if (cleanAcceptance) {
-          const doneAt = this.clock()
-          m.status = 'sent'; m.sentAt = doneAt; m.smtpResponse = String(info.response ?? '').slice(0, 300)
-          const actual = normalizeMessageId(info.messageId) ?? m.messageId
-          m.sentMessageId = actual
-          const index = { campaignId: campaign.id, messageId: m.id, recipient: m.email, kind: m.kind }
-          this.#state.sentIndex[actual] = index
-          this.#state.sentIndex[m.messageId] = index
-          this.#logMail({
-            direction: 'out', accountId: campaign.accountId, to: m.email, subject: m.subject,
-            campaignId: campaign.id, kind: m.kind, messageId: m.id,
-            ...(ownerCopy.length ? { cc: ownerCopy.join(', ') } : {}),
-          })
-          this.#audit('smtp_accepted', { campaignId: campaign.id, messageId: m.id, kind: m.kind, recipient: m.email })
-          result.sent.push({ id: m.id, to: m.email, kind: m.kind, messageId: actual })
-          sentThisRun += 1
-          // SMTP says nothing about the user's own mailbox, so a copy is
-          // appended to Sent. A failure here changes no delivery outcome and is
-          // reported, never retried as a send.
-          const copy = await this.#appendSentCopy({ account, message: { to: m.email, ...(ownerCopy.length ? { cc: ownerCopy } : {}) , subject: m.subject, body: m.body, messageId: actual, inReplyTo: m.inReplyTo ?? null, references: m.references ?? [], campaignId: campaign.id, attachments: outgoing } })
-          if (copy) m.sentCopy = copy
-        } else if (accepted.length > 0 && (isAccepted(accepted, m.email) || isAccepted(rejected, m.email))) {
-          // SMTP 4xx is not always an atomic rejection: the server may already
-          // have accepted another recipient while refusing this one. With a
-          // single recipient that means ambiguity; never mark it failed (and
-          // never resend automatically). It is also not confirmed sent.
-          m.status = 'uncertain'; m.lastError = 'smtp_partial_or_ambiguous_acceptance'
-          this.#audit('smtp_uncertain', { campaignId: campaign.id, messageId: m.id, reason: m.lastError })
-          result.failed.push({ id: m.id, to: m.email, reason: m.lastError, attempts: m.attempts, uncertain: true })
-        } else {
-          m.status = 'failed'; m.lastError = isAccepted(rejected, m.email) ? 'recipient_rejected' : 'not_accepted'
-          this.#audit('smtp_not_accepted', { campaignId: campaign.id, messageId: m.id, reason: m.lastError })
-          result.failed.push({ id: m.id, to: m.email, reason: m.lastError, attempts: m.attempts })
-        }
-      } catch (error) {
-        const code = String(error?.code ?? 'SMTP_ERROR')
-        const message = oneLine(error?.message ?? 'SMTP error').slice(0, 500)
-        if (isTransient(error) && m.attempts < MAX_RETRIES) {
-          // Retry wait starts from when this attempt actually concluded, not
-          // from the earlier attempt timestamp; timed-out attempts took time.
-          m.status = 'retryable'; m.nextAttemptAt = this.clock() + retryDelay(m.attempts)
-          m.lastError = `${code}${Number.isInteger(error?.responseCode) ? ` ${error.responseCode}` : ''}: ${message}`
-          this.#audit('send_retry_scheduled', { campaignId: campaign.id, messageId: m.id, attempt: m.attempts, code })
-          result.retryScheduled.push({ id: m.id, to: m.email, at: new Date(m.nextAttemptAt).toISOString(), attempt: m.attempts })
-        } else {
-          m.status = 'failed'; m.lastError = `${code}${Number.isInteger(error?.responseCode) ? ` ${error.responseCode}` : ''}: ${message}`
-          this.#audit('send_failed', { campaignId: campaign.id, messageId: m.id, attempt: m.attempts, code })
-          result.failed.push({ id: m.id, to: m.email, reason: m.lastError, attempts: m.attempts })
-        }
-      }
+      if (await this.#sendCampaignAttempt(campaign, account, m, outgoing, result)) sentThisRun += 1
       campaign.updatedAt = new Date(this.clock()).toISOString()
       this.#commit()
     }
@@ -1344,6 +1390,95 @@ export class DotmailEngine {
       result.nextAllowedAt = new Date(pacing.lastAttemptAt + minSpacingMs).toISOString()
     }
     return result
+  }
+
+  /**
+   * One SMTP hand-off for an already-reserved campaign message. The caller
+   * persists the `sending` reservation first; no state is written here, so
+   * concurrent waves can commit once at the wave boundary.
+   */
+  async #sendCampaignAttempt(campaign, account, m, outgoing, result, deferSentCopy = false) {
+    try {
+      // "Cc me on everything the assistant sends" was only honoured on
+      // replies, so outreach left the owner with no record in their own
+      // mailbox. The same setting now covers campaigns.
+      const ownerCopy = this.#ownerCopyFor(campaign, account, m.email)
+      const unsubscribe = this.#unsubscribeHeader(campaign.accountId, account)
+      const info = await this.smtp.send({
+        account, password: account.password,
+        message: {
+          to: m.email, subject: m.subject, body: m.body, messageId: m.messageId,
+          inReplyTo: m.inReplyTo ?? null, references: m.references ?? [], campaignId: campaign.id,
+          attachments: outgoing,
+          ...(ownerCopy.length ? { cc: ownerCopy } : {}),
+          ...(unsubscribe ? { listUnsubscribe: unsubscribe } : {}),
+        },
+      })
+      const accepted = addressList(info?.accepted)
+      const rejected = addressList(info?.rejected)
+      // Confirm the intended recipient only when nothing was rejected and
+      // every accepted address is one we meant to reach. A relay that adds a
+      // recipient is never confirmation; a server that omits the owner's cc
+      // from its reply is not a reason to doubt the delivery itself.
+      const expected = [m.email, ...ownerCopy]
+      const cleanAcceptance = isAccepted(accepted, m.email)
+        && rejected.length === 0
+        && accepted.every(address => expected.some(x => x.toLowerCase() === address.toLowerCase()))
+      if (cleanAcceptance) {
+        const doneAt = this.clock()
+        m.status = 'sent'; m.sentAt = doneAt; m.smtpResponse = String(info.response ?? '').slice(0, 300)
+        const actual = normalizeMessageId(info.messageId) ?? m.messageId
+        m.sentMessageId = actual
+        const index = { campaignId: campaign.id, messageId: m.id, recipient: m.email, kind: m.kind }
+        this.#state.sentIndex[actual] = index
+        this.#state.sentIndex[m.messageId] = index
+        this.#logMail({
+          direction: 'out', accountId: campaign.accountId, to: m.email, subject: m.subject,
+          campaignId: campaign.id, kind: m.kind, messageId: m.id,
+          ...(ownerCopy.length ? { cc: ownerCopy.join(', ') } : {}),
+        })
+        this.#audit('smtp_accepted', { campaignId: campaign.id, messageId: m.id, kind: m.kind, recipient: m.email })
+        result.sent.push({ id: m.id, to: m.email, kind: m.kind, messageId: actual })
+        // SMTP says nothing about the user's own mailbox, so a copy is
+        // appended to Sent. A failure here changes no delivery outcome and is
+        // reported, never retried as a send.
+        const sentMessage = { to: m.email, ...(ownerCopy.length ? { cc: ownerCopy } : {}), subject: m.subject, body: m.body, messageId: actual, inReplyTo: m.inReplyTo ?? null, references: m.references ?? [], campaignId: campaign.id, attachments: outgoing }
+        if (deferSentCopy) this.#queueSentCopy(account, sentMessage)
+        else {
+          const copy = await this.#appendSentCopy({ account, message: sentMessage })
+          if (copy) m.sentCopy = copy
+        }
+        return true
+      } else if (accepted.length > 0 && (isAccepted(accepted, m.email) || isAccepted(rejected, m.email))) {
+        // SMTP 4xx is not always an atomic rejection: the server may already
+        // have accepted another recipient while refusing this one. With a
+        // single recipient that means ambiguity; never mark it failed (and
+        // never resend automatically). It is also not confirmed sent.
+        m.status = 'uncertain'; m.lastError = 'smtp_partial_or_ambiguous_acceptance'
+        this.#audit('smtp_uncertain', { campaignId: campaign.id, messageId: m.id, reason: m.lastError })
+        result.failed.push({ id: m.id, to: m.email, reason: m.lastError, attempts: m.attempts, uncertain: true })
+      } else {
+        m.status = 'failed'; m.lastError = isAccepted(rejected, m.email) ? 'recipient_rejected' : 'not_accepted'
+        this.#audit('smtp_not_accepted', { campaignId: campaign.id, messageId: m.id, reason: m.lastError })
+        result.failed.push({ id: m.id, to: m.email, reason: m.lastError, attempts: m.attempts })
+      }
+    } catch (error) {
+      const code = String(error?.code ?? 'SMTP_ERROR')
+      const message = oneLine(error?.message ?? 'SMTP error').slice(0, 500)
+      if (isTransient(error) && m.attempts < MAX_RETRIES) {
+        // Retry wait starts from when this attempt actually concluded, not
+        // from the earlier attempt timestamp; timed-out attempts took time.
+        m.status = 'retryable'; m.nextAttemptAt = this.clock() + retryDelay(m.attempts)
+        m.lastError = `${code}${Number.isInteger(error?.responseCode) ? ` ${error.responseCode}` : ''}: ${message}`
+        this.#audit('send_retry_scheduled', { campaignId: campaign.id, messageId: m.id, attempt: m.attempts, code })
+        result.retryScheduled.push({ id: m.id, to: m.email, at: new Date(m.nextAttemptAt).toISOString(), attempt: m.attempts })
+      } else {
+        m.status = 'failed'; m.lastError = `${code}${Number.isInteger(error?.responseCode) ? ` ${error.responseCode}` : ''}: ${message}`
+        this.#audit('send_failed', { campaignId: campaign.id, messageId: m.id, attempt: m.attempts, code })
+        result.failed.push({ id: m.id, to: m.email, reason: m.lastError, attempts: m.attempts })
+      }
+    }
+    return false
   }
 
   /**
@@ -1373,10 +1508,13 @@ export class DotmailEngine {
         if (!account) continue
         if (!interrupted && !exhausted) {
           const dayKey = `${campaign.accountId}:${isoDay(now)}`
-          const dailyLimit = Math.min(campaign.policy.dailyLimit, account.limits?.dailyLimit ?? 20)
+          const accountDailyLimit = account.limits?.dailyLimit ?? DEFAULT_DAILY_LIMIT
+          const dailyLimit = campaign.policy.dailyLimit === null || campaign.policy.dailyLimit === undefined
+            ? accountDailyLimit : Math.min(campaign.policy.dailyLimit, accountDailyLimit)
           if ((this.#state.counters[dayKey] ?? 0) >= dailyLimit) continue
           const pacing = this.#state.pacing[campaign.accountId]
-          const minSpacingMs = Math.max(campaign.policy.minSpacingMs, account.limits?.minSpacingMs ?? 30000)
+          const accountMinSpacingMs = account.limits?.minSpacingMs ?? DEFAULT_MIN_SPACING_MS
+          const minSpacingMs = Math.max(campaign.policy.minSpacingMs ?? accountMinSpacingMs, accountMinSpacingMs)
           if (pacing?.lastAttemptAt != null && now - pacing.lastAttemptAt < minSpacingMs) continue
         }
         outcomes.push(await this.#runCampaign(campaign))
@@ -2166,6 +2304,17 @@ export class DotmailEngine {
       this.#audit('sent_copy_failed', { accountId: account.id, code: String(error?.code ?? 'IMAP_ERROR').slice(0, 60) })
       return { appended: false }
     }
+  }
+
+  #queueSentCopy(account, message) {
+    this.sentCopyQueue = this.sentCopyQueue
+      .then(async () => {
+        const result = await this.#appendSentCopy({ account, password: account.password, message })
+        // A successful best-effort copy changes no stored fields. Failures
+        // added an audit entry above; flush it without making SMTP wait.
+        if (result && !result.appended) this.#commit()
+      })
+      .catch(() => { /* best effort; appendSentCopy already records failures */ })
   }
 
   /**

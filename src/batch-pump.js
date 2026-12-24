@@ -5,7 +5,7 @@
  * only calls the engine's batch pump. It never approves drafts and never
  * touches per-message campaigns. A tick that finds nothing due writes nothing.
  */
-export function startBatchPump(engine, { everyMs = 2000, logger = message => console.warn(message) } = {}) {
+export function startBatchPump(engine, { everyMs = 50, logger = message => console.warn(message) } = {}) {
   let stopped = false
   let timer = null
   const schedule = () => {

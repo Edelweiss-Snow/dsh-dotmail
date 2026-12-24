@@ -68,10 +68,11 @@ test('through the registered dotmail_* tools: local real SMTP/IMAP invitation, a
   const asked = []
   const answers = []
   let prompt = null
+  const cleanups = []
   const ctx = {
     tools: { register(tool) { assert.ok(!registered.has(tool.name)); registered.set(tool.name, tool); return () => {} } },
     systemPrompt: { section() { return () => {} } },
-    effect(fn) { const off = typeof fn === 'function' ? fn() : undefined; return typeof off === 'function' ? off : () => {} },
+    effect(fn) { const off = typeof fn === 'function' ? fn() : undefined; if (typeof off === 'function') cleanups.push(off); return () => {} },
     webServer: { register() { return () => {} } },
     credentials: { async resolve(ref) { assert.equal(String(ref), 'DOTMAIL_SCENARIO_PASSWORD'); return { value: 'testpass' } } },
     userQuestions: { async ask(request) {
@@ -240,4 +241,8 @@ test('through the registered dotmail_* tools: local real SMTP/IMAP invitation, a
   // State file has no secrets and no SMTP password; drafts/audit are separate.
   const stored = fs.readFileSync(path.join(dir, 'state.json'), 'utf8')
   assert.ok(!stored.includes('testpass'))
+  // The fake host discards effect disposal handles unless the test drains
+  // them. Release the batch pump and pooled SMTP sockets explicitly; the real
+  // plugin does this when its effect is removed.
+  for (const cleanup of cleanups.reverse()) cleanup()
 })

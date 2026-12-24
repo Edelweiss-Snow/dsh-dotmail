@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer'
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
+import { createHash } from 'node:crypto'
 import { DotmailError, oneLine } from './util.js'
 
 /**
@@ -53,6 +54,47 @@ function imapOptions(account) {
 }
 
 export class SmtpTransport {
+  constructor() {
+    this.pools = new Map()
+  }
+
+  /**
+   * A bulk campaign hands several messages to SMTP at once. Keeping the pool
+   * warm avoids paying a fresh TCP/TLS/AUTH handshake per recipient, while
+   * `maxConnections` caps how many simultaneous sessions this account opens.
+   * Accounts without an explicit bulk concurrency keep the old one-off path.
+   */
+  #poolFor(account, password, concurrency) {
+    const signature = createHash('sha256').update(JSON.stringify([
+      account.id, account.email, account.login ?? account.email, password,
+      account.smtp.host, account.smtp.port, account.smtp.secure,
+      account.smtp.requireTls ?? !account.smtp.secure,
+      account.smtp.rejectUnauthorized !== false, concurrency, account.timeoutMs ?? 20000,
+    ])).digest('hex')
+    const key = String(account.id ?? account.email)
+    const existing = this.pools.get(key)
+    if (existing?.signature === signature) return existing.transport
+    if (existing) {
+      try { existing.transport.close() } catch { /* old pool already closing */ }
+      this.pools.delete(key)
+    }
+    const transport = nodemailer.createTransport({
+      ...smtpOptions({ ...account, _password: password }),
+      pool: true,
+      maxConnections: concurrency,
+      maxMessages: Infinity,
+    })
+    this.pools.set(key, { signature, transport })
+    return transport
+  }
+
+  close() {
+    for (const { transport } of this.pools.values()) {
+      try { transport.close() } catch { /* best effort on shutdown/credential change */ }
+    }
+    this.pools.clear()
+  }
+
   /** Authentication-only SMTP check. Never sends a message and closes the transport. */
   async verify({ account, password }) {
     const transport = nodemailer.createTransport(smtpOptions({ ...account, _password: password }))
@@ -67,7 +109,12 @@ export class SmtpTransport {
   }
 
   async send({ account, password, message }) {
-    const transport = nodemailer.createTransport(smtpOptions({ ...account, _password: password }))
+    const concurrency = Number.isInteger(account.limits?.concurrency)
+      ? Math.max(1, Math.min(account.limits.concurrency, 64)) : 1
+    const pooled = concurrency > 1
+    const transport = pooled
+      ? this.#poolFor(account, password, concurrency)
+      : nodemailer.createTransport(smtpOptions({ ...account, _password: password }))
     try {
       const info = await transport.sendMail(messageSpec(account, message))
       return {
@@ -83,7 +130,7 @@ export class SmtpTransport {
       // Do not pass the raw SMTP exchange or transport object back to the model.
       throw safeSmtpError(error, 'SMTP send failed')
     } finally {
-      transport.close()
+      if (!pooled) transport.close()
     }
   }
 }

@@ -141,7 +141,9 @@ test('config fails closed for duplicate ids, plaintext non-loopback and malforme
   assert.throws(() => apply(ctx, Config({ ...base(), accounts: [{ ...base().accounts[0], unsubscribeMailbox: 'not an address' }] })), /unsubscribeMailbox/)
   assert.equal(ctx.credentials.resolve !== undefined, true)
   const configured = Config({ ...base(), accounts: [{ ...base().accounts[0], limits: { dailyLimit: 2, minSpacingMs: 120000 } }] })
-  assert.deepEqual(configured.accounts[0].limits, { dailyLimit: 2, minSpacingMs: 120000 })
+  assert.deepEqual(configured.accounts[0].limits, { dailyLimit: 2, minSpacingMs: 120000, concurrency: 16 })
+  const defaults = Config(base())
+  assert.deepEqual(defaults.accounts[0].limits, { dailyLimit: 20000, minSpacingMs: 0, concurrency: 16 })
   // DSH/mock host receives the account config; limits are stored with the
   // account, not from model-controlled campaign params.
 })
