@@ -257,6 +257,17 @@ export function createDotmailHttpHandler({ engine, configuredAccountIds = [] }) 
         if (typeof body.taskId !== 'string' || typeof body.status !== 'string') fail('INVALID_INPUT', 'taskId and status are required')
         return sendOk(res, await engine.setTaskStatus({ taskId: body.taskId, status: body.status }))
       }
+      if (route === 'tasks/reassess') {
+        if (typeof engine.reassessTasks !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Reassessing stored mail is not available')
+        if (body.accountId !== undefined && (typeof body.accountId !== 'string' || !body.accountId)) fail('INVALID_INPUT', 'accountId must be a mailbox id')
+        if (body.taskIds !== undefined && (!Array.isArray(body.taskIds) || body.taskIds.some(id => typeof id !== 'string' || !id))) {
+          fail('INVALID_INPUT', 'taskIds must be an array of task ids')
+        }
+        return sendOk(res, await engine.reassessTasks({
+          ...(body.accountId === undefined ? {} : { accountId: body.accountId }),
+          ...(body.taskIds === undefined ? {} : { taskIds: body.taskIds }),
+        }))
+      }
       if (route === 'messages/delete') {
         if (typeof engine.deleteMessage !== 'function') fail('DOTMAIL_UNAVAILABLE', 'Recent messages are not available')
         if (typeof body.id !== 'string' || !body.id) fail('INVALID_INPUT', 'id is required')

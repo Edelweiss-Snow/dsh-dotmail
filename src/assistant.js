@@ -48,7 +48,10 @@ export function buildUserPrompt({ task, rule, audience, attachments, history }) 
     : ''
   const instruction = rule?.replyBody
     ? `主人的长期指示（必须遵守）：${oneLine(rule.replyBody)}`
-    : '主人授权你直接回应这封来信：按助理身份简要答复，能办的说会转告主人，办不了的说明会先确认。'
+    // No rule means no standing authority. This branch is reached only by the
+    // model self-test; opening it must never read as permission to answer a
+    // real letter, because auto-reply without a rule stays off everywhere.
+    : '没有可用的处理原则，这只是一次草稿试写：不要假定主人已经授权答复或做出承诺。若没有明确可依据的指示，只礼貌说明收到，并写下需要主人确认。'
   // Who will read the answer changes what the assistant should say, so it is
   // stated plainly instead of left to the model to infer from headers.
   const audienceLine = audience === 'owner_and_thread'
@@ -109,6 +112,7 @@ export function createComposer({ llm, selection, logger } = {}) {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
       let text = ''
+      let finishKind = null
       try {
         const stream = llm.stream({
           provider: choice.provider,
@@ -129,6 +133,7 @@ export function createComposer({ llm, selection, logger } = {}) {
             const kind = chunk.reason?.kind
             if (kind === 'error') throw failure(chunk.reason?.failure?.message)
             if (kind === 'aborted') throw failure('model call was aborted')
+            finishKind = kind ?? 'unknown'
           }
         }
       } catch (error) {
@@ -140,9 +145,23 @@ export function createComposer({ llm, selection, logger } = {}) {
       } finally {
         clearTimeout(timer)
       }
+      // A letter that stops mid-sentence is not a finished reply. `max-tokens`
+      // is how the provider says "I ran out of room", so the half-written text
+      // must not be accepted as something the assistant chose to say. Only a
+      // clean `stop` is a complete answer; tool-calls, an unknown future reason
+      // or a stream that ended without a finish chunk all fall back to a human.
+      if (finishKind !== 'stop') {
+        const reason = finishKind === 'max-tokens'
+          ? 'The reply hit the length limit before it was finished, so it was not sent'
+          : `The model did not finish a plain-text reply (${finishKind ?? 'no finish reason'}), so it was not sent`
+        throw new DotmailError('COMPOSE_FAILED', reason)
+      }
       const body = text.trim()
       if (!body) throw new DotmailError('COMPOSE_FAILED', 'The model returned an empty reply')
-      return { body: body.slice(0, MAX_REPLY_CHARS) }
+      // Cutting a finished reply at an arbitrary character would send a
+      // different letter from the one the model ended. Refuse it instead.
+      if (body.length > MAX_REPLY_CHARS) throw new DotmailError('COMPOSE_FAILED', `The reply is longer than ${MAX_REPLY_CHARS} characters, so it was not sent`)
+      return { body }
     },
   }
 }

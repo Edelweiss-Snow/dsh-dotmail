@@ -39,6 +39,12 @@ const PENDING = new Set(['draft', 'approved', 'retryable', 'sending'])
  * requires a principle the owner wrote, which is also what the original does.
  */
 const REPLY_MODES = new Set(['review', 'manual'])
+// A task that stopped short of a reply may be judged again when the owner
+// changes the settings that decide it, or presses "reassess". `send_failed`
+// is deliberately absent: a failed SMTP hand-off may still have reached the
+// recipient, so trying again is a separate decision, never a side effect.
+const REASSESS_SAFE = new Set(['needs_authority', 'manual', 'no_model', 'draft_only', 'compose_failed', 'empty_reply', 'auto_daily_limit'])
+const REASSESS_ON_CHANGE = new Set(['needs_authority', 'manual', 'no_model', 'auto_daily_limit'])
 // Values stored by earlier versions. `auto` promised "answer everyone", so it
 // migrates to the mode that still needs an instruction: nobody is silently
 // upgraded into sending mail they never authorised.
@@ -328,6 +334,95 @@ export class DotmailEngine {
     })
   }
 
+  // ---------- reconsidering mail that was left waiting ----------
+
+  /**
+   * Which already-stored letters may be looked at again for a set of reasons?
+   * A `drafted` row is only opened when the owner lifted the setting that
+   * caused the draft and did not pin the message itself to "draft only".
+   * Never includes ignored, replied, send_failed, suppressed or bulk mail.
+   */
+  #reassessable(task, reasons, { allowUnplanned = false } = {}) {
+    if (!task) return false
+    // A letter that already has a sent answer is history, even if its status
+    // row was later moved back to "new": re-judging it could send a duplicate.
+    if (task.repliedAt !== undefined || task.replyMessageId) return false
+    const reason = task.waitingReason ?? null
+    if (task.status === 'new' || task.status === 'read') {
+      return reasons.has(reason) || (allowUnplanned && reason === null)
+    }
+    if (task.status === 'drafted' && reason === 'draft_only') {
+      if (!reasons.has('draft_only')) return false
+      return task.draftOnly !== true && !this.assistantFor(task.accountId).draftFirst
+    }
+    return false
+  }
+
+  /**
+   * Run the normal automatic-reply decision again for stored letters. Must be
+   * called inside #serial: it shares #runAutoReplies with the inbox poll, and
+   * that path sends and commits. Nothing is ever approved here without a
+   * matching rule, the review mode and the model being ready.
+   */
+  async #reassessLocked({ accountId, taskIds, reasons = REASSESS_SAFE, allowUnplanned = false } = {}) {
+    const set = new Set(reasons)
+    const out = { checked: 0, autoReplied: [], autoSkipped: [], awaitingApproval: [], drafted: [] }
+    let tasks
+    if (taskIds === undefined) {
+      tasks = Object.values(this.#state.tasks ?? {})
+    } else {
+      if (!Array.isArray(taskIds) || taskIds.length === 0 || taskIds.length > 200) {
+        fail('INVALID_INPUT', 'taskIds must be a non-empty array of at most 200 task ids')
+      }
+      tasks = [...new Set(taskIds)].map(taskId => {
+        if (typeof taskId !== 'string' || !taskId) fail('INVALID_INPUT', 'Each task id must be a non-empty string')
+        const task = this.#state.tasks?.[taskId]
+        if (!task) fail('TASK_NOT_FOUND', `Unknown task: ${taskId}`)
+        return task
+      })
+    }
+    if (accountId !== undefined && !this.listAccounts().includes(accountId)) fail('ACCOUNT_UNAVAILABLE', `Unknown mailbox: ${accountId}`)
+    const byAccount = new Map()
+    for (const task of tasks) {
+      if (accountId !== undefined && task.accountId !== accountId) continue
+      if (!this.#reassessable(task, set, { allowUnplanned })) continue
+      if (!byAccount.has(task.accountId)) byAccount.set(task.accountId, [])
+      byAccount.get(task.accountId).push(task)
+    }
+    for (const [id, rows] of byAccount) {
+      if (this.isAccountPaused(id)) continue
+      let account
+      try {
+        account = await this.#account(id)
+      } catch {
+        continue
+      }
+      out.checked += rows.length
+      const result = await this.#runAutoReplies({ account, tasks: rows, out })
+      void result
+    }
+    if (out.checked > 0) {
+      this.#audit('tasks_reassessed', {
+        accountId: accountId ?? null, checked: out.checked,
+        replied: out.autoReplied.length, drafted: out.drafted.length,
+      })
+      this.#commit()
+    }
+    return out
+  }
+
+  /**
+   * Reasons that only matter while a letter is still waiting. A send failure
+   * is excluded on purpose: SMTP may have accepted the message before the
+   * connection broke, so retrying it is a separate, deliberate choice.
+   */
+  #changedReasons(changed) {
+    const reasons = new Set(REASSESS_ON_CHANGE)
+    if (changed.includes('draftFirst')) reasons.add('draft_only')
+    if (!changed.some(key => ['replyMode', 'draftFirst', 'autoReplyDaily'].includes(key))) return null
+    return reasons
+  }
+
   #campaign(id) {
     const campaign = this.#state.campaigns[id]
     if (!campaign) fail('CAMPAIGN_NOT_FOUND', `Unknown campaign: ${id}`)
@@ -606,6 +701,13 @@ export class DotmailEngine {
     return this.#serial(async () => {
       if (!raw || !raw.id) fail('INVALID_INPUT', 'An account definition with an id is required')
       if (raw.password !== undefined || raw.smtp?.pass !== undefined) fail('INVALID_INPUT', 'Passwords cannot be stored in account state')
+      // The route refuses a configured id already; this is the second lock.
+      // A stale panel record with the same id used to be able to replace the
+      // host-configured account in state and win resolveAccount.
+      const sameId = String(raw.id).toLowerCase()
+      if ((this.accountsList ?? []).some(id => String(id).toLowerCase() === sameId)) {
+        fail('ACCOUNT_ID_CONFLICT', 'This account id belongs to a configured mailbox. Choose another id, or edit its plugin config.')
+      }
       this.#state.uiAccounts[raw.id] = raw
       delete this.#state.uiAccounts[raw.id].password
       this.#audit('account_saved', { accountId: raw.id })
@@ -1446,6 +1548,7 @@ export class DotmailEngine {
       autoReplyDaily: Number.isInteger(s.autoReplyDaily) ? s.autoReplyDaily : 20,
       trustedSenders: Array.isArray(s.trustedSenders) ? s.trustedSenders.slice(0, 20) : [],
       draftFirst: s.draftFirst === true,
+      memory: s.memory !== false,
       updatedAt: s.updatedAt ?? null,
     }
   }
@@ -1481,12 +1584,19 @@ export class DotmailEngine {
         autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
         trustedSenders: patch.trustedSenders === undefined ? current.trustedSenders : normalizeTrustedSenders(patch.trustedSenders),
         draftFirst: patch.draftFirst ?? current.draftFirst,
+        memory: patch.memory ?? current.memory,
         updatedAt: new Date(this.clock()).toISOString(),
       }
       this.#state.settings = next
       this.#audit('settings_updated', { permissionMode: next.permissionMode })
       this.#commit()
-      return next
+      const changed = Object.keys(patch).filter(key => key in current && patch[key] !== current[key])
+      const reasons = this.#changedReasons(changed)
+      // A save that enables answers (a mode switch, draft-first off) must not
+      // leave yesterday's mail stuck on a verdict that is no longer true.
+      // Unrelated edits (name, signature) do not touch waiting mail.
+      const reassessed = reasons ? await this.#reassessLocked({ reasons }) : null
+      return { ...next, ...(reassessed?.checked ? { reassessed } : {}) }
     })
   }
 
@@ -1524,7 +1634,7 @@ export class DotmailEngine {
       disclosure: raw.disclosure !== false,
       // Remembering earlier exchanges with the same person is what makes a
       // reply feel like an assistant rather than a stranger.
-      memory: raw.memory === undefined ? true : raw.memory !== false,
+      memory: raw.memory === undefined ? defaults.memory !== false : raw.memory !== false,
       updatedAt: raw.updatedAt ?? null,
     }
   }
@@ -1547,6 +1657,12 @@ export class DotmailEngine {
         role: this.accountRole(id),
         ccOwner: assistant.ccOwner,
         autoReplyDaily: assistant.autoReplyDaily,
+        // Both of these decide how the next letter is handled, so the panel
+        // has to receive the stored value. Withholding them made every save
+        // write back the empty form: draft-first never turned on, and the
+        // owner's addresses were silently wiped.
+        draftFirst: assistant.draftFirst,
+        trustedSenders: assistant.trustedSenders.slice(),
         disclosure: assistant.disclosure,
         memory: assistant.memory,
         selfIntro: assistant.selfIntro,
@@ -1590,13 +1706,20 @@ export class DotmailEngine {
         autoReplyDaily: patch.autoReplyDaily ?? current.autoReplyDaily,
         disclosure: patch.disclosure ?? current.disclosure,
         memory: patch.memory ?? current.memory,
+        draftFirst: patch.draftFirst ?? current.draftFirst,
         trustedSenders: patch.trustedSenders === undefined ? current.trustedSenders : normalizeTrustedSenders(patch.trustedSenders),
         updatedAt: new Date(this.clock()).toISOString(),
       }
       this.#state.assistants[accountId] = next
       this.#audit('assistant_updated', { accountId, permissionMode: next.permissionMode })
       this.#commit()
-      return { ...next, accountId }
+      // Turning draft-first off is also what releases the letters that were
+      // already written as drafts under the old setting. A mode change or a
+      // new owner address can make earlier waiting mail answerable too.
+      const changed = Object.keys(patch).filter(key => key in current && patch[key] !== current[key])
+      const reasons = this.#changedReasons(changed)
+      const reassessed = reasons ? await this.#reassessLocked({ accountId, reasons }) : null
+      return { ...next, accountId, ...(reassessed?.checked ? { reassessed } : {}) }
     })
   }
 
@@ -1633,7 +1756,25 @@ export class DotmailEngine {
       this.#state.rules[id] = rule
       this.#audit('rule_saved', { ruleId: id })
       this.#commit()
-      return { ...rule }
+      // A rule saved after the letter arrived is still the owner saying what
+      // to do with that kind of letter. Look again at the ones that waited
+      // only because there was no rule for them (or because the model / the
+      // daily cap was not there yet). When a rule already matched, a poll or
+      // the owner's own "reassess" is still the way; saving another unrelated
+      // rule must not retry letters that already failed to compose or send.
+      const idle = new Set(['needs_authority', 'no_model', 'auto_daily_limit'])
+      const candidates = Object.values(this.#state.tasks ?? {}).filter(t =>
+        (!rule.accountId || t.accountId === rule.accountId)
+        && idle.has(t.waitingReason)
+        && this.#reassessable(t, idle))
+      let reassessed = null
+      if (rule.enabled && candidates.length) {
+        reassessed = await this.#reassessLocked({
+          taskIds: candidates.map(t => t.id),
+          reasons: idle,
+        })
+      }
+      return { ...rule, ...(reassessed?.checked ? { reassessed } : {}) }
     })
   }
 
@@ -1644,6 +1785,21 @@ export class DotmailEngine {
       this.#audit('rule_deleted', { ruleId })
       this.#commit()
       return { removed: true }
+    })
+  }
+
+  /**
+   * Ask again, right now, which of the stored letters the current settings
+   * authorise an assistant reply to. Used by an explicit human "reassess"
+   * click, which also re-checks letters that were never judged.
+   */
+  async reassessTasks({ accountId, taskIds } = {}) {
+    return this.#serial(async () => {
+      const out = await this.#reassessLocked({
+        accountId, taskIds, reasons: REASSESS_SAFE, allowUnplanned: true,
+      })
+      return { checked: out.checked, autoReplied: out.autoReplied, autoSkipped: out.autoSkipped,
+        awaitingApproval: out.awaitingApproval, drafted: out.drafted }
     })
   }
 
@@ -1688,6 +1844,11 @@ export class DotmailEngine {
       subject: task.subject, receivedAt: task.receivedAtIso, status: task.status,
       ruleId: task.ruleId ?? null, attachments: task.attachments ?? [],
       handoff: task.handoff ?? 'direct',
+      replyTo: task.replyTo ?? [task.from],
+      // Why an HTML-only or attachment-only letter has no readable text. It
+      // was stored on the task for the reader, but never left the engine, so
+      // the panel and the tools only saw "(empty)".
+      bodyNote: task.bodyNote ?? '',
       to: task.to ?? [], cc: task.cc ?? [],
       waitingReason: task.waitingReason ?? null,
       lastError: task.lastError ?? null,
@@ -1828,7 +1989,9 @@ export class DotmailEngine {
     {
       const task = this.#state.tasks?.[taskId]
       if (!task) fail('TASK_NOT_FOUND', `Unknown task: ${taskId}`)
-      if (task.status === 'replied') fail('INVALID_INPUT', 'This message was already answered')
+      // The markers outlive the status: moving a row back to 'new' from a list
+      // must not make a second answer possible.
+      if (task.status === 'replied' || task.repliedAt !== undefined || task.replyMessageId) fail('INVALID_INPUT', 'This message was already answered')
       const account = await this.#account(task.accountId)
       if (this.isAccountPaused(task.accountId)) fail('ACCOUNT_PAUSED', 'This mailbox is paused; resume it before answering mail')
       if (!account.password) fail('ACCOUNT_UNAVAILABLE', 'This mailbox has no stored password')
@@ -2011,6 +2174,15 @@ export class DotmailEngine {
   async #autoReplyPlan(task, account) {
     const settings = this.assistantFor(account.id)
     if (settings.replyMode === 'manual') return { auto: false, reason: 'manual' }
+    // "Draft only for this message" is a decision about this letter, not merely
+    // a hint for when it first arrives. It holds however often the letter is
+    // reconsidered, including after a reply-mode or model change. Lifting it
+    // is the explicit setTaskDraftOnly(false) click.
+    if (task.draftOnly && typeof task.draft === 'string' && task.draft.trim()) {
+      // An earlier draft is already the text the owner chose not to send.
+      // Keep it as it is and never spend another model call on this letter.
+      return { auto: false, reason: 'draft_only', draft: task.draft, rule: null, subject: task.draftSubject ?? null, kept: true }
+    }
     // Bulk and machine mail is not a person writing to you: newsletters,
     // receipts, "do not reply" senders. Answering those is how an assistant
     // ends up in a loop with a robot, so they wait for you instead.
@@ -2030,8 +2202,9 @@ export class DotmailEngine {
       const written = await this.composer.compose({ task, settings, rule, account, audience, recipients: handoff, attachments, history })
       const body = String(written?.body ?? '').trim()
       if (!body) return { auto: false, reason: 'empty_reply' }
-      // "Write the draft, do not send it" is either a per-message instruction
-      // or the assistant's own preference for every new message.
+      // "Write the draft, do not send it": per-message pins were answered
+      // above. Assistant-wide draft-first keeps the model's text as the draft
+      // and never sends it on its own.
       if (settings.draftFirst || task.draftOnly) {
         return { auto: false, reason: 'draft_only', draft: body, rule, subject: rule?.replySubject || null }
       }
@@ -2073,10 +2246,17 @@ export class DotmailEngine {
       if (plan.reason === 'compose_failed') task.lastError = { code: plan.code ?? 'COMPOSE_FAILED', at: new Date(this.clock()).toISOString() }
       if (!plan.auto) {
         if (plan.reason === 'draft_only') {
+          if (plan.kept) {
+            // The per-message pin is still on: the stored draft is kept as it
+            // was, the letter stays where it is and nothing is sent.
+            out.awaitingApproval.push({ id: task.id, from: task.from, reason: plan.reason })
+            continue
+          }
+          const firstDraft = task.draft !== plan.draft || task.status !== 'drafted'
           task.draft = plan.draft
           task.draftSubject = plan.subject ?? null
           task.status = 'drafted'
-          this.#audit('task_drafted', { taskId: task.id })
+          if (firstDraft) this.#audit('task_drafted', { taskId: task.id })
           out.drafted.push({ id: task.id, from: task.from, reason: 'draft_only' })
           continue
         }
@@ -2186,7 +2366,14 @@ export class DotmailEngine {
       if (typeof draftOnly !== 'boolean') fail('INVALID_INPUT', 'draftOnly must be true or false')
       task.draftOnly = draftOnly
       this.#commit()
-      return { id: taskId, draftOnly }
+      // Taking the per-message pin off (or lifting the assistant-wide one) is
+      // the owner telling the assistant it may send what it already drafted.
+      let reassessed = null
+      if (!draftOnly && task.status === 'drafted' && this.#reassessable(task, new Set(['draft_only']))) {
+        reassessed = await this.#reassessLocked({ taskIds: [taskId], reasons: new Set(['draft_only']) })
+      }
+      return { id: taskId, draftOnly, status: task.status,
+        ...(reassessed?.checked ? { reassessed: { checked: reassessed.checked, autoReplied: reassessed.autoReplied } } : {}) }
     })
   }
 

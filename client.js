@@ -50,8 +50,8 @@ window.__ModuleLoader__.load({
       dirOut: '发出',
       confirmDeleteMail: '删除这条记录？已发出的邮件对方仍然收得到。',
       deleteRecord: '删除',
-      draftOnlyLabel: '这封只写草稿，不要自动发',
-      draftFirstLabel: '新来信先写草稿，不直接发出',
+      draftOnlyLabel: '这封只写草稿，不让助手自动发（不会阻止你手动发送回信）',
+      draftFirstLabel: '新来信先让助手写草稿，不自动发（你仍可手动发送回信）',
       memoryLabel: '回信时参考这件事之前的往来（同一主题，不混别的事）',
       assistantDraft: '助手写好的草稿',
       useDraft: '填进回复框',
@@ -257,7 +257,7 @@ window.__ModuleLoader__.load({
       whyNoModel: '没有可用的模型，写不了回信',
       whyComposeFailed: '模型写回信时出错了，这封信留给你处理',
       whyEmptyReply: '模型回了空内容，没有发出去',
-      whyDraftOnly: '按设置只写了草稿，没有发送',
+      whyDraftOnly: '助手写了草稿，没有发送；你可以在下面改了再手动发',
       whyDailyLimit: '今天的自动回信数量到上限了',
       whySendFailed: '发信时服务器没有接受',
       whySuppressed: '这个地址已退订或被阻止',
@@ -318,6 +318,7 @@ window.__ModuleLoader__.load({
       autoDailyHelp: '防止两边邮箱互相自动回复形成循环。',
       saveSettings: '保存设置',
       saved: '已保存',
+      saveSettingsHint: '保存后会按新设置重看还在等回信的邮件：新满足条件的会交由助手按原则处理，其余保持不动（已经发过、发送失败的不会重发）。',
       rulesTitle: '这类信怎么回（可选）',
       rulesHelp: '这里只决定「怎么回」，不决定「回不回」。回不回由上面那两档决定；这是遇到某类信时的处理原则，助手读信后自己组织语言，不是固定文案。',
       noRules: '还没有规则。下面填一条试试，例如「主题含询价 → 先回一句要点，再说我确认后答复」。',
@@ -335,12 +336,22 @@ window.__ModuleLoader__.load({
       ruleReply: '这类信该怎么处理（助手照这条指示自己写回信）',
       addRule: '添加指示',
       ruleSaved: '指示已添加',
+      ruleSavedRejudged: '按新原则重看了等着的信：已回 {replied} 封，只写草稿 {drafted} 封',
       statusNew: '未读',
       statusRead: '已读',
       statusIgnored: '已忽略',
       statusReplied: '已回复',
-      statusDrafted: '待发送',
+      statusDrafted: '草稿已写，等你决定',
       composeHead: '写邮件',
+      replyToSendsTo: '回复将发给',
+      replyManualWillSend: '这是你亲手写的内容，点「发送回信」后直接由服务器发出；不会按助手原则再拦一次。',
+      confirmUnpinDraft: '确定解除「只写草稿」？解除后，带有处理原则的助手会按当前设置自动发他写好的草稿。',
+      replyAutoDraft: '下面这封草稿不会自己发出：改好后点「发送回信」，发出去的是你现在框里的内容。',
+      reassessInbox: '看看有没有现在可以回的',
+      inboxReassessHint: '补了处理原则、换了回复设置或确认模型可用后，点这里按当前设置重看等待中的来信。这是助手按原则处理的入口，不等于你手动发送回信。',
+      inboxReassessDone: '看过了：自动回了 {replied} 封，{waiting} 封还在等你。',
+      decodeNote_no_text_body: '这封信只有附件，没有可读的正文文字。可以在下面读取附件；助手不会对空白正文自动回信。',
+      decodeNote_empty_body: '这封信没有可读的正文文字（可能是空信或只含无法显示的内容）。助手不会对空白正文自动回信；仍可手动写回信。',
       modePerMessageHint: '每封单独批准',
       attachApprovedNote: '以下附件会一起发出；批准即锁定这些文件当前的内容。',
     }
@@ -350,7 +361,7 @@ window.__ModuleLoader__.load({
       lastCheck: 'Last checked',
       tabOverview: 'Overview', tabCompose: 'Compose', tabInbox: 'Inbox', tabRecent: 'Recent', tabAccounts: 'Mailbox',
       unreadDot: 'New mail',
-      draftFirstLabel: 'Draft new mail first, never send it directly',
+      draftFirstLabel: 'Let the assistant draft new replies instead of auto-sending (you can still send one yourself)',
       memoryLabel: 'See earlier mail in this same thread when replying',
       recentTitle: 'Recent emails',
       recentHelp: 'Everything the assistant received and sent. Deleting only removes this record; sent mail cannot be recalled.',
@@ -367,7 +378,7 @@ window.__ModuleLoader__.load({
       dirIn: 'In', dirOut: 'Out',
       confirmDeleteMail: 'Delete this record? Mail already sent still reaches the other side.',
       deleteRecord: 'Delete',
-      draftOnlyLabel: 'Draft only for this message — do not send automatically',
+      draftOnlyLabel: 'Draft only: no automatic reply for this message (you can still send a reply yourself)',
       assistantDraft: 'The assistant wrote this draft',
       useDraft: 'Use in the reply box',
       blockedTitle: 'Blocked contacts',
@@ -510,7 +521,7 @@ window.__ModuleLoader__.load({
       whyNoModel: 'No model is available to write a reply',
       whyComposeFailed: 'The model failed while writing; this one is yours to handle',
       whyEmptyReply: 'The model returned nothing, so nothing was sent',
-      whyDraftOnly: 'Set to draft only, so nothing was sent',
+      whyDraftOnly: 'The assistant wrote a draft and did not send it; you can edit and send a reply yourself',
       whyDailyLimit: 'The daily automatic-reply limit is reached',
       whySendFailed: 'The mail server did not accept it',
       whySuppressed: 'This address opted out or is blocked',
@@ -568,6 +579,7 @@ window.__ModuleLoader__.load({
       autoDailyLabel: 'Auto-reply daily cap',
       autoDailyHelp: 'Stops two mailboxes from looping forever.',
       saveSettings: 'Save settings', saved: 'Saved',
+      saveSettingsHint: 'Saving looks again at mail still waiting: anything now covered by a principle is handled as an assistant reply, everything else stays put (mail already sent or failed to send is never retried).',
       rulesTitle: 'How to answer this kind of mail (optional)',
       rulesHelp: 'This decides "how to answer", never "whether to answer" - that is the two modes above. It is a principle for a kind of mail; the assistant still writes each reply itself.',
       noRules: 'No rules yet. Try one, e.g. "subject contains quote -> reply with the key point, then say you will confirm".',
@@ -581,8 +593,18 @@ window.__ModuleLoader__.load({
       ruleFrom: 'From (blank = anyone)', ruleSubject: 'Subject contains', ruleBody: 'Body contains',
       ruleReply: 'How to handle this kind of mail (it writes the reply from this)',
       addRule: 'Add this rule', ruleSaved: 'Rule added',
-      statusNew: 'New', statusRead: 'Read', statusIgnored: 'Ignored', statusReplied: 'Replied', statusDrafted: 'Draft',
+      ruleSavedRejudged: 'waiting mail was judged again: {replied} answered, {drafted} drafted only',
+      statusNew: 'New', statusRead: 'Read', statusIgnored: 'Ignored', statusReplied: 'Replied', statusDrafted: 'Draft ready for you',
       composeHead: 'New message',
+      replyToSendsTo: 'The reply will go to',
+      replyManualWillSend: 'This text is yours: pressing Send reply hands it straight to the server; assistant rules are not applied again.',
+      confirmUnpinDraft: 'Remove the draft-only pin? With a matching principle the assistant will then send its draft automatically under the current settings.',
+      replyAutoDraft: 'This draft will not be sent by itself. Edit it and press Send reply; what goes out is the text in the box.',
+      reassessInbox: 'Check again with current settings',
+      inboxReassessHint: 'After adding a principle, changing reply settings or restoring a model, look again at waiting mail under the current settings. The assistant still answers only what a principle authorises; this is not you sending a reply.',
+      inboxReassessDone: 'Checked: {replied} answered automatically, {waiting} still waiting for you.',
+      decodeNote_no_text_body: 'This mail has attachments but no readable body text. You can read the attachments below; the assistant will not auto-reply to a blank body.',
+      decodeNote_empty_body: 'This mail has no readable body text (empty, or only content that cannot be shown). The assistant will not auto-reply to it; you can still write a reply yourself.',
       modePerMessageHint: 'approve each message',
       attachApprovedNote: 'These files are sent along; approving locks their current contents.',
     }
@@ -635,6 +657,7 @@ window.__ModuleLoader__.load({
         deleteMessage: body => request('messages/delete', body),
         listMessages: body => request('messages/list', body),
         setTaskDraftOnly: body => request('tasks/draft', body),
+        reassessTasks: body => request('tasks/reassess', body),
         readAttachment: body => request('tasks/attachment', body),
         blockSender: body => request('blocked/add', body),
         unblockSender: body => request('blocked/remove', body),
@@ -1668,7 +1691,7 @@ window.__ModuleLoader__.load({
             : null))
     }
 
-    function Inbox({ api, t, state, onError }) {
+    function Inbox({ api, t, state, onError, onChanged }) {
       const [openId, setOpenId] = useState(null)
       const [detail, setDetail] = useState(null)
       const [reply, setReply] = useState('')
@@ -1713,12 +1736,39 @@ window.__ModuleLoader__.load({
         try { await api.taskStatus({ taskId: detail.id, status: 'ignored' }); setNotice(t('taskIgnored')) }
         catch (e) { onError?.(e.message) } finally { setBusy('') }
       }
+      // Re-check what the assistant's current settings allow without touching
+      // the mailbox again. After a rule/setting/model change the list refresh
+      // alone only showed the old waitingReason; this asks the engine to judge
+      // stored letters again. A manual reply needs nothing from here.
+      const reassess = async () => {
+        setBusy('reassess'); setNotice('')
+        try {
+          const result = await api.reassessTasks(detail ? { taskIds: [detail.id] } : {})
+          setNotice(t('inboxReassessDone').replace('{replied}', result?.autoReplied?.length ?? 0).replace('{waiting}', result?.awaitingApproval?.length ?? 0))
+          await onChanged?.()
+          if (detail) {
+            try { setDetail(await api.readTask({ taskId: detail.id })) } catch { /* task may have been removed */ }
+          }
+        } catch (e) { onError?.(e.message) } finally { setBusy('') }
+      }
+      const toggleDraftOnly = async checked => {
+        if (!detail) return
+        try {
+          await api.setTaskDraftOnly({ taskId: detail.id, draftOnly: checked })
+          setDetail(await api.readTask({ taskId: detail.id }))
+          await onChanged?.()
+        } catch (err) { onError?.(err.message) }
+      }
 
       return h('div', { className: 'dm-inbox' },
         h('div', { className: 'dm-inbox-list' },
           h('div', { className: 'dm-inbox-head' },
             h('strong', null, t('tabInbox')),
             h('span', { className: 'dm-muted' }, `${tasks.length}`)),
+          h('div', { className: 'dm-inbox-reassess' },
+            h(Button, { kind: 'default', disabled: busy === 'reassess', onClick: reassess },
+              busy === 'reassess' ? t('loading') : t('reassessInbox')),
+            h('p', { className: 'dm-help' }, t('inboxReassessHint'))),
           tasks.length === 0
             ? h('div', { className: 'dm-empty dm-inbox-empty' }, t('noTasks'))
             : tasks.map(task => h('button', {
@@ -1793,26 +1843,32 @@ window.__ModuleLoader__.load({
                 : null,
               h('div', { className: 'dm-note dm-note-warn' }, t('untrusted')),
               h('pre', { className: 'dm-inbox-body' }, detail.text || '(空)'),
+              detail.bodyNote
+                ? h('p', { className: 'dm-help' }, t(`decodeNote_${detail.bodyNote}`) || detail.bodyNote)
+                : null,
               detail.draft
                 ? h('div', { className: 'dm-note dm-note-good' },
                   h('div', null, t('assistantDraft')),
+                  h('p', { className: 'dm-help' }, t('replyAutoDraft')),
                   h('pre', { className: 'dm-inbox-draft' }, detail.draft),
                   h('div', { className: 'dm-row' },
                     h(Button, { kind: 'primary', onClick: () => setReply(detail.draft) }, t('useDraft'))))
                 : null,
               h('div', { className: 'dm-inbox-reply' },
+                h('p', { className: 'dm-help' }, `${t('replyToSendsTo')}：${(detail.replyTo ?? []).join('、')}`),
                 h('label', { className: 'dm-inline' },
                   h('input', {
-                    type: 'checkbox', checked: Boolean(detail.draftOnly),
+                    type: 'checkbox', checked: Boolean(detail.draftOnly), disabled: Boolean(busy),
                     onChange: async e => {
-                      const draftOnly = e.target.checked
-                      try {
-                        await api.setTaskDraftOnly({ taskId: detail.id, draftOnly })
-                        setDetail(prev => prev ? { ...prev, draftOnly } : prev)
-                      } catch (err) { onError?.(err.message) }
+                      const input = e.target
+                      const draftOnly = input.checked
+                      if (!draftOnly && typeof window !== 'undefined' && typeof window.confirm === 'function'
+                        && !window.confirm(t('confirmUnpinDraft'))) { input.checked = true; return }
+                      await toggleDraftOnly(draftOnly)
                     },
                   }),
                   h('span', null, t('draftOnlyLabel'))),
+                h('p', { className: 'dm-help' }, t('replyManualWillSend')),
                 h('textarea', {
                   rows: 5, value: reply, placeholder: t('replyPlaceholder'),
                   onChange: e => setReply(e.target.value),
@@ -1863,8 +1919,12 @@ window.__ModuleLoader__.load({
       const save = async () => {
         setBusy('save'); setError?.(''); setNotice('')
         try {
-          await api.saveRule({ ...form, accountId })
-          setNotice(t('ruleSaved'))
+          const saved = await api.saveRule({ ...form, accountId })
+          const answered = saved?.reassessed?.autoReplied?.length ?? 0
+          const drafted = saved?.reassessed?.drafted?.length ?? 0
+          setNotice(answered || drafted
+            ? `${t('ruleSaved')} · ${t('ruleSavedRejudged').replace('{replied}', answered).replace('{drafted}', drafted)}`
+            : t('ruleSaved'))
           setForm(empty)
           onChanged?.()
         } catch (e) { setError?.(e.message) } finally { setBusy('') }
@@ -1958,6 +2018,7 @@ window.__ModuleLoader__.load({
         notice ? h('div', { className: 'dm-note dm-note-good' }, notice) : null,
         h(Card, { title: t('assistantTitle') },
           h('p', { className: 'dm-help' }, t('assistantHelp')),
+          h('p', { className: 'dm-help' }, t('saveSettingsHint')),
           accounts.length > 1
             ? h(Field, { label: t('assistantMailbox') },
                 h('select', {
@@ -2108,7 +2169,7 @@ window.__ModuleLoader__.load({
           ? h(Compose, { api, t, state, onCreated: async (id) => { await refresh(); openCampaign(id) } })
           : null,
         state && tab === 'inbox'
-          ? h(Inbox, { api, t, state, onError: setError, onReplyDrafted: refresh })
+          ? h(Inbox, { api, t, state, onError: setError, onChanged: refresh })
           : null,
         state && tab === 'accounts'
           ? h('div', { className: 'dm-stack' },
@@ -2252,6 +2313,8 @@ window.__ModuleLoader__.load({
     module.exports.BlockedList = BlockedList
     module.exports.AssistantSettings = AssistantSettings
     module.exports.RulesCard = RulesCard
+    module.exports.Inbox = Inbox
+    module.exports.apiFactory = apiFactory
     module.exports.CampaignPanel = CampaignPanel
     module.exports.DotmailPanelDot = DotmailPanelDot
     return module.exports
@@ -2396,6 +2459,7 @@ window.__ModuleLoader__.load({
 .dm-page .dm-inbox{display:grid;grid-template-columns:290px minmax(0,1fr);gap:0;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;overflow:hidden;min-height:520px;background:var(--dsw-alias-bg-layer-1)}
 .dm-page .dm-inbox-list{border-right:1px solid var(--dsw-alias-border-l1);display:flex;flex-direction:column;min-width:0}
 .dm-page .dm-inbox-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);font-size:13px}
+.dm-page .dm-inbox-reassess{padding:8px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2)}.dm-page .dm-inbox-reassess .dm-btn{width:100%}.dm-page .dm-inbox-reassess .dm-help{margin:4px 0 0}
 .dm-page .dm-inbox-empty{padding:20px 14px}
 .dm-page .dm-inbox-list{overflow:auto;max-height:640px}
 .dm-page .dm-inbox-row{display:block;width:100%;text-align:left;border:none;background:transparent;border-bottom:1px solid var(--dsw-alias-border-l1);padding:10px 14px;cursor:pointer;font:inherit}
