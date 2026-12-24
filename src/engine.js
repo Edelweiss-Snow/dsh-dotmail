@@ -983,6 +983,9 @@ export class DotmailEngine {
         attempts: m.attempts, dueAt: m.dueAt === null ? null : new Date(m.dueAt).toISOString(),
         sentAt: m.sentAt ? new Date(m.sentAt).toISOString() : null, lastError: m.lastError ?? null,
         cancelReason: m.cancelReason ?? null, repliedAt: m.repliedAt ? new Date(m.repliedAt).toISOString() : null,
+        // Read-only stored body for reviewing sent messages in 发信记录. It is
+        // plain text, never rendered as HTML or treated as an instruction.
+        body: typeof m.body === 'string' ? m.body : null,
       })),
     }
   }

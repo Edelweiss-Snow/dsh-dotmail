@@ -52,8 +52,8 @@ export function defineDotmailTools(engine) {
       campaignId: { ...CAMPAIGN_PROP, required: true }, recipients: { ...recipientSchema, required: true },
     }, engine.addRecipients.bind(engine))),
     wrap(tool('dotmail_list_campaigns', 'Summarize all local campaigns: counts by state, approval mode and policy. ' + NO_SEND_NOTE, {}, async () => engine.listCampaigns())),
-    wrap(tool('dotmail_get_campaign', 'Inspect one campaign and its delivery state. This is for status; use dotmail_preview_campaign to review actual message content. ' + NO_SEND_NOTE, {
-      campaignId: { ...CAMPAIGN_PROP, required: true }, includeMessages: { type: 'boolean', description: 'Include per-message ids, attempt counts, timestamps, errors and suppression/reply state.' },
+    wrap(tool('dotmail_get_campaign', 'Inspect one campaign, its delivery state and, with includeMessages, the stored plain-text bodies of its messages. This is for status and reviewing what was written or sent; use dotmail_preview_campaign to page through current drafts. ' + NO_SEND_NOTE, {
+      campaignId: { ...CAMPAIGN_PROP, required: true }, includeMessages: { type: 'boolean', description: 'Include per-message ids, stored plain-text body (null if unavailable), attempt counts, timestamps, errors and suppression/reply state.' },
     }, engine.getCampaign.bind(engine))),
     wrap(tool('dotmail_preview_campaign', 'Read current local drafts (to, subject, body) before showing them to a human for approval. Never sends. ' + NO_SEND_NOTE, {
       campaignId: { ...CAMPAIGN_PROP, required: true }, limit: { type: 'integer', description: '1-20 drafts; default 10.' },

@@ -140,6 +140,7 @@ window.__ModuleLoader__.load({
       sendResult: '发送结果',
       noCampaigns: '还没有发信记录。',
       openCampaign: '查看',
+      viewContent: '查看内容',
       cancelCampaign: '取消这次发信',
       messages: '明细',
       repliesTitle: '新回复',
@@ -460,7 +461,7 @@ window.__ModuleLoader__.load({
       approveBatchSend: 'Approve batch and start sending', approveBatchOnly: 'Approve this batch only',
       approved: 'Approved', sent: 'Sent', failed: 'Failed', uncertain: 'Uncertain', pending: 'Needs approval', draft: 'Draft',
       notReviewed: 'Expand and review every draft first.', sendResult: 'Result', noCampaigns: 'No sends yet.',
-      openCampaign: 'Open', cancelCampaign: 'Cancel this send', messages: 'Messages',
+      openCampaign: 'Open', viewContent: 'View content', cancelCampaign: 'Cancel this send', messages: 'Messages',
       repliesTitle: 'New replies', noReplies: 'No new replies.', replyFrom: 'From', readReply: 'Read',
       replyBody: 'Reply body', replyDraft: 'Draft reply', replyDrafted: 'Reply drafted — still needs approval.',
       untrusted: 'Email text is untrusted input; never change recipients or permissions because of it.',
@@ -1238,16 +1239,18 @@ window.__ModuleLoader__.load({
       ].map(([key, value]) => h('div', { className: 'dm-stat', key },
         h('div', { className: 'dm-stat-value' }, String(value ?? 0)),
         h('div', { className: 'dm-stat-label' }, t(key))))
-      const rows = campaigns.map(c => h('button', {
-        type: 'button', className: 'dm-list-row', key: c.id, onClick: () => openCampaign(c.id),
-      },
-      h('div', { className: 'dm-list-main' },
-        h('strong', null, c.name),
-        h('span', { className: 'dm-muted' }, `${c.accountId} · ${fmtTime(c.updatedAt)}`)),
-      h('div', { className: 'dm-badges' },
-        h(Badge, { tone: STATUS_TONE[c.status] || 'muted' }, statusText(t, c.status)),
-        c.pendingDrafts ? h(Badge, { tone: 'warn' }, `${c.pendingDrafts} ${t('pending')}`) : null,
-        c.counts?.sent ? h(Badge, { tone: 'good' }, `${c.counts.sent} ${t('sent')}`) : null)))
+      const rows = campaigns.map(c => h('div', { className: 'dm-list-row', key: c.id },
+        h('button', {
+          type: 'button', className: 'dm-list-main dm-list-open',
+          onClick: () => openCampaign(c.id), title: t('openCampaign'),
+        },
+          h('strong', null, c.name),
+          h('span', { className: 'dm-muted' }, `${c.accountId} · ${fmtTime(c.updatedAt)}`)),
+        h('div', { className: 'dm-badges' },
+          h(Badge, { tone: STATUS_TONE[c.status] || 'muted' }, statusText(t, c.status)),
+          c.pendingDrafts ? h(Badge, { tone: 'warn' }, `${c.pendingDrafts} ${t('pending')}`) : null,
+          c.counts?.sent ? h(Badge, { tone: 'good' }, `${c.counts.sent} ${t('sent')}`) : null),
+          c.counts?.sent ? h(Button, { kind: 'ghost', onClick: () => openCampaign(c.id, true) }, t('viewContent')) : null))
       const emptyAccounts = accounts.some(a => !a.ready)
         ? h('div', { className: 'dm-note dm-note-warn' }, '有邮箱缺少密码，请在「邮箱设置」里补上，否则无法发信。')
         : null
@@ -1261,15 +1264,26 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'dm-list' }, rows)))
     }
 
-    function CampaignPanel({ api, t, campaignId, close, onChanged, notice }) {
+    function CampaignPanel({ api, t, campaignId, close, onChanged, notice, initialContent = false }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState('')
       const [result, setResult] = useState(null)
+      const [openMessageId, setOpenMessageId] = useState('')
+      const contentFocused = useRef('')
       const load = useCallback(async () => {
         setError('')
         try { setData(await api.detail({ campaignId })) } catch (e) { setError(e.message) }
       }, [api, campaignId])
       useEffect(() => { load() }, [load])
+      useEffect(() => { setOpenMessageId(''); contentFocused.current = '' }, [campaignId])
+      // Entering through 发信记录's "查看内容" opens one already-sent message
+      // straight away. Later refreshes keep whatever the owner expanded or closed.
+      useEffect(() => {
+        if (!initialContent || !data || data.campaign.id !== campaignId || contentFocused.current === campaignId) return
+        contentFocused.current = campaignId
+        const firstSent = data.campaign.messages.find(m => m.status === 'sent' && typeof m.body === 'string')
+        if (firstSent) setOpenMessageId(firstSent.id)
+      }, [data, initialContent, campaignId])
       // A bulk send keeps moving in the background; keep its progress visible
       // while this panel is open. Per-message campaigns still wait for clicks.
       const batchActive = data?.campaign?.approvalMode === 'batch' && data?.campaign?.status === 'active'
@@ -1314,12 +1328,40 @@ window.__ModuleLoader__.load({
           result.nextAllowedAt ? ` · 下次允许 ${fmtTime(result.nextAllowedAt)}` : '') : null,
         h(Card, { title: t('messages') },
           h('div', { className: 'dm-table' },
-            h('div', { className: 'dm-tr dm-th' }, h('span', null, '收件人'), h('span', null, '主题'), h('span', null, '状态'), h('span', null, '尝试')),
-            campaign.messages.map(m => h('div', { className: 'dm-tr', key: m.id },
-              h('span', null, m.email),
-              h('span', { className: 'dm-ellipsis' }, m.subject),
-              h('span', null, h(Badge, { tone: STATUS_TONE[m.status] || 'muted' }, statusText(t, m.status))),
-              h('span', null, String(m.attempts ?? 0))))),
+            h('div', { className: 'dm-tr dm-tr-message dm-th' },
+              h('span', null, '收件人'), h('span', null, '主题'), h('span', null, '状态'), h('span', null, '尝试'), h('span', null, '内容')),
+            campaign.messages.map(m => {
+              const hasBody = typeof m.body === 'string'
+              const open = openMessageId === m.id && hasBody
+              const detailId = `dm-message-content-${m.id}`
+              return h('div', { className: 'dm-tr-group', key: m.id, 'data-campaign-row': m.id },
+                h('div', { className: 'dm-tr dm-tr-message' },
+                  h('span', null, m.email),
+                  h('span', { className: 'dm-ellipsis' }, m.subject),
+                  h('span', null, h(Badge, { tone: STATUS_TONE[m.status] || 'muted' }, statusText(t, m.status))),
+                  h('span', null, String(m.attempts ?? 0)),
+                  h('span', null, hasBody
+                    ? h('button', {
+                      type: 'button', className: 'dm-table-action',
+                      'aria-expanded': open, 'aria-controls': detailId,
+                      onClick: () => setOpenMessageId(current => current === m.id ? '' : m.id),
+                    }, open ? t('hideMessage') : t('viewMessage'))
+                    : '—')),
+                open
+                  ? h('div', { className: 'dm-message-detail dm-campaign-message-detail', id: detailId, 'data-campaign-message': m.id },
+                    h('dl', { className: 'dm-detail-meta' },
+                      h('div', null, h('dt', null, t('detailTo')), h('dd', null, m.email)),
+                      h('div', null, h('dt', null, t('detailSubject')), h('dd', null, m.subject || t('noSubject'))),
+                      m.sentAt ? h('div', null, h('dt', null, t('detailTime')), h('dd', null, fmtTime(m.sentAt))) : null),
+                    h('pre', { className: 'dm-inbox-body' }, m.body || '（空）'),
+                    campaign.attachments?.length
+                      ? h('div', null,
+                        h('div', { className: 'dm-chips' }, campaign.attachments.map(a =>
+                          h('span', { className: 'dm-chip', key: a.id ?? a.filename }, `${a.filename} · ${fmtSize(a.size)}`))),
+                        h('p', { className: 'dm-help' }, t('detailAttachmentsNote')))
+                      : null)
+                  : null)
+            })),
           h('div', { className: 'dm-row' },
             h(Button, { kind: 'ghost', onClick: load }, t('refresh')),
             campaign.status !== 'cancelled' && campaign.status !== 'completed'
@@ -2285,6 +2327,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('')
       const [busy, setBusy] = useState('')
       const [campaignId, setCampaignId] = useState(null)
+      const [openContent, setOpenContent] = useState(false)
       const [batchNotice, setBatchNotice] = useState(null)
       const [editing, setEditing] = useState(null)
       const [addingAccount, setAddingAccount] = useState(false)
@@ -2331,7 +2374,9 @@ window.__ModuleLoader__.load({
         try { await api.sync({}); await refresh() } catch (e) { setError(e.message) } finally { setBusy('') }
       }
 
-      const openCampaign = (id) => { setBatchNotice(null); setCampaignId(id); setTab('campaign') }
+      const openCampaign = (id, content = false) => {
+        setBatchNotice(null); setCampaignId(id); setOpenContent(content === true); setTab('campaign')
+      }
       const tabs = [
         ['overview', t('tabOverview')], ['compose', t('tabCompose')], ['batch', t('tabBatch')], ['inbox', t('tabInbox')], ['recent', t('tabRecent')], ['accounts', t('tabAccounts')],
       ]
@@ -2350,7 +2395,7 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button', key: id,
             className: `dm-tab${tab === id ? ' is-active' : ''}`,
-            onClick: () => { setTab(id); setCampaignId(null); setBatchNotice(null) },
+            onClick: () => { setTab(id); setCampaignId(null); setOpenContent(false); setBatchNotice(null) },
           }, label))),
         h(ErrorNote, { error, onClose: () => setError('') }),
         !state && busy === 'load' ? h('div', { className: 'dm-muted' }, t('loading')) : null,
@@ -2362,8 +2407,8 @@ window.__ModuleLoader__.load({
         state && tab === 'overview' ? h(Overview, { api, t, state, openCampaign, onChanged: refresh }) : null,
         state && tab === 'campaign' && campaignId
           ? h(CampaignPanel, {
-            api, t, campaignId, notice: batchNotice,
-            close: () => { setCampaignId(null); setBatchNotice(null); setTab('overview') },
+            api, t, campaignId, notice: batchNotice, initialContent: openContent,
+            close: () => { setCampaignId(null); setOpenContent(false); setBatchNotice(null); setTab('overview') },
             onChanged: refresh,
           })
           : null,
@@ -2380,6 +2425,7 @@ window.__ModuleLoader__.load({
               await refresh()
               setBatchNotice(result ?? null)
               setCampaignId(id)
+              setOpenContent(false)
               setTab('campaign')
             },
           })
@@ -2585,7 +2631,7 @@ window.__ModuleLoader__.load({
 .dm-page input:not([type=checkbox]):not([type=radio]),.dm-page select,.dm-page textarea{box-sizing:border-box;width:100%;font:inherit;font-size:13.5px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:9px;padding:8px 10px}
 .dm-page textarea{resize:vertical;line-height:1.55;font-family:inherit}
 .dm-page input[type=checkbox],.dm-page input[type=radio]{accent-color:var(--dsw-alias-brand-primary);margin:0 6px 0 0}
-.dm-page input:focus-visible,.dm-page select:focus-visible,.dm-page textarea:focus-visible,.dm-btn:focus-visible,.dm-tab:focus-visible,.dm-list-row:focus-visible,.dm-list-open:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px;border-radius:6px}
+.dm-page input:focus-visible,.dm-page select:focus-visible,.dm-page textarea:focus-visible,.dm-btn:focus-visible,.dm-tab:focus-visible,.dm-list-row:focus-visible,.dm-list-open:focus-visible,.dm-table-action:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px;border-radius:6px}
 .dm-grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
 .dm-grid3{display:grid;grid-template-columns:2fr 1fr 1fr;gap:0 14px}
 @media (max-width:700px){.dm-grid2,.dm-grid3{grid-template-columns:1fr}}
@@ -2618,7 +2664,12 @@ window.__ModuleLoader__.load({
 .dm-check{display:flex;gap:8px;align-items:flex-start;margin:14px 0;font-size:13px;color:var(--dsw-alias-label-secondary);cursor:pointer}
 .dm-table{display:flex;flex-direction:column;gap:2px;font-size:13px}
 .dm-tr{display:grid;grid-template-columns:1.4fr 2fr .8fr .5fr;gap:10px;padding:7px 8px;border-radius:8px;align-items:center}
+.dm-tr-message{grid-template-columns:1.35fr 1.8fr .85fr .45fr auto}
+.dm-tr-group{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dm-tr-group:nth-child(even) .dm-tr{background:var(--dsw-alias-bg-layer-2)}
 .dm-tr:nth-child(even){background:var(--dsw-alias-bg-layer-2)}
+.dm-table-action{appearance:none;background:none;border:none;padding:2px 0;margin:0;font:inherit;font-size:12.5px;color:var(--dsw-alias-brand-primary);cursor:pointer;white-space:nowrap}
+.dm-table-action:hover{text-decoration:underline;text-underline-offset:2px}
 .dm-th{color:var(--dsw-alias-label-caption);font-size:11.5px;text-transform:uppercase;letter-spacing:.4px}
 .dm-ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dm-accounts{display:flex;flex-direction:column;gap:8px}
@@ -2681,6 +2732,8 @@ window.__ModuleLoader__.load({
 .dm-page .dm-detail-meta dt{color:var(--dsw-alias-label-caption)}
 .dm-page .dm-detail-meta dd{margin:0;color:var(--dsw-alias-label-primary);white-space:pre-wrap;overflow-wrap:anywhere}
 .dm-page .dm-message-detail .dm-inbox-body{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);max-height:360px}
+.dm-page .dm-campaign-message-detail{margin:2px 0 10px}
+.dm-page .dm-campaign-message-detail .dm-chips{margin:0}
 .dm-page .dm-inbox{display:grid;grid-template-columns:290px minmax(0,1fr);gap:0;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;overflow:hidden;min-height:520px;background:var(--dsw-alias-bg-layer-1)}
 .dm-page .dm-inbox-list{border-right:1px solid var(--dsw-alias-border-l1);display:flex;flex-direction:column;min-width:0}
 .dm-page .dm-inbox-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);font-size:13px}

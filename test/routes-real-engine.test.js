@@ -99,6 +99,7 @@ test('every panel route works against the real engine, not a stub', async () => 
   const detail = await post(handler, 'campaigns/detail', { campaignId })
   assert.equal(detail.status, 200, detail.json?.error?.message)
   assert.equal(detail.json.data.campaign.id, campaignId)
+  assert.equal(detail.json.data.campaign.messages[0].body, '你好 Alice，这是一封测试。', 'campaign detail exposes the stored body for review')
   assert.equal(detail.json.data.ticket.digest, digest)
 
   // The settings route accepts the custom wording; new campaigns append it
